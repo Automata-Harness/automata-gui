@@ -1,0 +1,1002 @@
+//! Pure-Rust egui GUI for Automata.
+//!
+//! The GUI consumes the same snapshot/action backend as the TUI and web
+//! frontend and uses the shared `automata-ui` theme roles. It is built on
+//! eframe/egui with AccessKit accessibility and no Python or Qt runtime.
+
+// Recovered TUI/web/gui/lsp clients predate strict clippy adoption; their
+// behaviour is covered by the TUI and web gate tests.
+#![allow(
+    clippy::assigning_clones,
+    clippy::bool_assert_comparison,
+    clippy::bool_to_int_with_if,
+    clippy::branches_sharing_code,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::collapsible_if,
+    clippy::collapsible_match,
+    dead_code,
+    clippy::assert_is_empty,
+    clippy::manual_assert_eq,
+    clippy::needless_borrow,
+    clippy::single_char_pattern,
+    clippy::derivable_impls,
+    clippy::doc_link_with_quotes,
+    clippy::doc_markdown,
+    clippy::double_must_use,
+    clippy::empty_line_after_doc_comments,
+    clippy::expect_used,
+    clippy::field_reassign_with_default,
+    clippy::format_collect,
+    clippy::format_push_string,
+    clippy::future_not_send,
+    clippy::if_not_else,
+    clippy::if_same_then_else,
+    clippy::items_after_statements,
+    clippy::manual_checked_ops,
+    clippy::manual_clamp,
+    clippy::manual_div_ceil,
+    clippy::manual_is_multiple_of,
+    clippy::manual_is_variant_and,
+    clippy::map_unwrap_or,
+    clippy::match_like_matches_macro,
+    clippy::match_same_arms,
+    clippy::missing_errors_doc,
+    clippy::missing_panics_doc,
+    clippy::needless_continue,
+    clippy::needless_pass_by_ref_mut,
+    clippy::needless_pass_by_value,
+    clippy::nonminimal_bool,
+    clippy::option_if_let_else,
+    clippy::or_fun_call,
+    clippy::redundant_clone,
+    clippy::semicolon_if_nothing_returned,
+    clippy::significant_drop_in_scrutinee,
+    clippy::significant_drop_tightening,
+    clippy::single_match_else,
+    clippy::struct_excessive_bools,
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    clippy::uninlined_format_args,
+    clippy::unnested_or_patterns,
+    clippy::unnecessary_join,
+    clippy::unreadable_literal,
+    clippy::unused_async,
+    clippy::unused_async_trait_impl,
+    clippy::unwrap_used,
+    clippy::useless_format,
+    clippy::useless_let_if_seq
+)]
+
+use std::time::{Duration, Instant};
+
+use automata_ui::ThemeCatalog;
+use automata_ui::net::BackendClient;
+use eframe::egui::{self, Color32, RichText};
+use serde_json::Value;
+
+/// Application state.
+pub struct AutomataGui {
+    client: BackendClient,
+    snapshot: Option<Value>,
+    draft: String,
+    inspector_tab: String,
+    sidebar_open: bool,
+    inspector_open: bool,
+    palette_open: bool,
+    palette_query: String,
+    help_open: bool,
+    artifact: Option<Value>,
+    error: Option<String>,
+    last_poll: Instant,
+    last_clicked: Instant,
+    frame_count: u64,
+    question_answer: String,
+}
+
+impl AutomataGui {
+    /// Build the GUI around a loopback backend.
+    #[must_use]
+    pub fn new(client: BackendClient) -> Self {
+        let snapshot = client.state().ok();
+        Self {
+            client,
+            snapshot,
+            draft: String::new(),
+            inspector_tab: String::from("context"),
+            sidebar_open: true,
+            inspector_open: true,
+            palette_open: false,
+            palette_query: String::new(),
+            help_open: false,
+            artifact: None,
+            error: None,
+            last_poll: Instant::now(),
+            last_clicked: Instant::now(),
+            frame_count: 0,
+            question_answer: String::new(),
+        }
+    }
+
+    /// Build a UI from a snapshot without connecting to a backend (tests).
+    #[must_use]
+    pub fn from_snapshot(snapshot: Value) -> Self {
+        let client = BackendClient::parse("http://127.0.0.1:9").expect("loopback URL");
+        let mut app = Self::new(client);
+        app.snapshot = Some(snapshot);
+        app
+    }
+
+    fn refresh(&mut self) {
+        match self.client.state() {
+            Ok(snapshot) => {
+                self.snapshot = Some(snapshot);
+                self.error = None;
+            }
+            Err(error) => self.error = Some(error.to_string()),
+        }
+    }
+
+    fn act(&mut self, action: Value) {
+        match self.client.action(&action) {
+            Ok(value) => {
+                if value.get("epoch").is_some() {
+                    self.snapshot = Some(value);
+                    self.error = None;
+                    if action.get("type").and_then(Value::as_str) == Some("submit") {
+                        self.draft.clear();
+                    }
+                } else if let Some(error) = value.get("error").and_then(Value::as_str) {
+                    self.error = Some(error.to_owned());
+                }
+            }
+            Err(error) => self.error = Some(error.to_string()),
+        }
+    }
+
+    fn apply_theme(&self, ctx: &egui::Context) {
+        let theme_name = self
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.get("theme"))
+            .and_then(Value::as_str)
+            .unwrap_or("ayu-dark");
+        let catalog = ThemeCatalog::bundled();
+        let theme = catalog
+            .get(theme_name)
+            .unwrap_or_else(|_| catalog.get("ayu-dark").expect("default theme"));
+        let colour = |role: &str| -> Color32 {
+            let value = theme
+                .tokens
+                .role(role)
+                .unwrap_or("#bfbdb6")
+                .trim_start_matches('#');
+            let byte =
+                |index: usize| u8::from_str_radix(&value[index..index + 2], 16).unwrap_or(255);
+            Color32::from_rgb(byte(0), byte(2), byte(4))
+        };
+        let mut visuals = if theme.dark {
+            egui::Visuals::dark()
+        } else {
+            egui::Visuals::light()
+        };
+        visuals.panel_fill = colour("bg");
+        visuals.window_fill = colour("surface-raised");
+        visuals.extreme_bg_color = colour("surface");
+        visuals.faint_bg_color = colour("surface");
+        visuals.override_text_color = Some(colour("text"));
+        visuals.widgets.inactive.bg_fill = colour("surface");
+        visuals.widgets.inactive.weak_bg_fill = colour("surface");
+        visuals.widgets.hovered.bg_fill = colour("selection");
+        visuals.widgets.active.bg_fill = colour("selection");
+        visuals.selection.bg_fill = colour("selection");
+        visuals.hyperlink_color = colour("link");
+        visuals.warn_fg_color = colour("warning");
+        visuals.error_fg_color = colour("danger");
+        ctx.set_visuals(visuals);
+    }
+}
+
+fn ascii_ui(input: &str) -> String {
+    input
+        .replace('⟺', "<=>")
+        .replace('∧', "&")
+        .replace('→', "->")
+        .replace('—', "-")
+        .replace('·', "|")
+}
+
+fn text<'a>(value: &'a Value, key: &str) -> &'a str {
+    value.get(key).and_then(Value::as_str).unwrap_or("")
+}
+
+fn status_label(status: &str) -> (&'static str, Color32) {
+    match status {
+        "streaming" => ("Streaming", Color32::from_rgb(230, 180, 80)),
+        "permission" => ("Permission", Color32::from_rgb(255, 180, 84)),
+        "idle" => ("Idle", Color32::from_rgb(98, 106, 115)),
+        "stopped" => ("Stopped", Color32::from_rgb(217, 87, 87)),
+        "error" => ("Error", Color32::from_rgb(217, 87, 87)),
+        _ => ("Complete", Color32::from_rgb(127, 217, 98)),
+    }
+}
+
+impl eframe::App for AutomataGui {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.ui_contents(ui);
+    }
+}
+
+impl AutomataGui {
+    /// Render the full application UI into `ui` (shared by eframe and kittest).
+    pub fn ui_contents(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let ctx = &ctx;
+        self.frame_count = self.frame_count.saturating_add(1);
+        self.apply_theme(ctx);
+        if self.last_poll.elapsed() >= Duration::from_millis(250) {
+            self.refresh();
+            self.last_poll = Instant::now();
+        }
+        ctx.request_repaint_after(Duration::from_millis(120));
+        let escaped = ctx.input(|input| input.key_pressed(egui::Key::Escape));
+        if escaped {
+            if self.palette_open {
+                self.palette_open = false;
+            } else if self.help_open {
+                self.help_open = false;
+            } else if self.artifact.is_some() {
+                self.artifact = None;
+            }
+        }
+        let command = ctx.input(|input| input.modifiers.command && input.key_pressed(egui::Key::K));
+        if command {
+            self.palette_open = !self.palette_open;
+            self.palette_query.clear();
+        }
+        if ctx.input(|input| input.key_pressed(egui::Key::F1)) {
+            self.help_open = true;
+        }
+        let Some(snapshot) = self.snapshot.clone() else {
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.centered_and_justified(|ui| {
+                    ui.label("Connecting to Automata backend…");
+                });
+            });
+            return;
+        };
+        let session = snapshot.get("session").cloned().unwrap_or(Value::Null);
+        let status = snapshot
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("complete");
+        let title = text(&session, "title");
+        let (label, colour) = status_label(status);
+
+        egui::Panel::top("topbar").exact_size(48.0).show(ui, |ui| {
+            ui.horizontal_centered(|ui| {
+                if ui
+                    .button("Sessions")
+                    .on_hover_text("Toggle sessions")
+                    .clicked()
+                {
+                    self.sidebar_open = !self.sidebar_open;
+                }
+                ui.label(RichText::new("automata / harness").monospace().strong());
+                ui.separator();
+                ui.label(RichText::new(title).strong());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Inspector").clicked() {
+                        self.inspector_open = !self.inspector_open;
+                    }
+                    if ui.button("?").clicked() {
+                        self.help_open = true;
+                    }
+                    if ui.button("Commands Ctrl K").clicked() {
+                        self.palette_open = !self.palette_open;
+                        self.palette_query.clear();
+                    }
+                    let style = snapshot
+                        .get("style")
+                        .and_then(Value::as_str)
+                        .unwrap_or("loom");
+                    let mut current = style.to_owned();
+                    egui::ComboBox::new("style-picker", "Style")
+                        .selected_text(match current.as_str() {
+                            "folio" => "Folio",
+                            "signal" => "Signal",
+                            _ => "Loom",
+                        })
+                        .show_ui(ui, |ui| {
+                            for (value, label) in
+                                [("loom", "Loom"), ("folio", "Folio"), ("signal", "Signal")]
+                            {
+                                if ui
+                                    .selectable_value(&mut current, value.to_owned(), label)
+                                    .clicked()
+                                {
+                                    self.act(
+                                        serde_json::json!({"type": "set_style", "style": value}),
+                                    );
+                                }
+                            }
+                        });
+                    if status == "streaming" || status == "permission" {
+                        if ui
+                            .button(RichText::new("Stop").color(Color32::from_rgb(255, 180, 84)))
+                            .clicked()
+                        {
+                            self.act(serde_json::json!({"type": "cancel"}));
+                        }
+                    }
+                    ui.label(RichText::new(label).color(colour).strong());
+                });
+            });
+        });
+
+        if self.sidebar_open {
+            egui::Panel::left("sessions")
+                .default_size(240.0)
+                .resizable(false)
+                .show(ui, |ui| {
+                    ui.heading(RichText::new("automata").monospace());
+                    ui.label(RichText::new("automata-workspace").small());
+                    if ui.button("+ New session").clicked() {
+                        self.act(serde_json::json!({"type": "new_session"}));
+                    }
+                    ui.separator();
+                    ui.label(RichText::new("SESSIONS").small().weak());
+                    if let Some(sessions) = snapshot.get("sessions").and_then(Value::as_array) {
+                        for item in sessions {
+                            let active =
+                                item.get("active").and_then(Value::as_bool).unwrap_or(false);
+                            let id = text(item, "id");
+                            let title = text(item, "title");
+                            let cells = item.get("cells").and_then(Value::as_u64).unwrap_or(0);
+                            let meta = if text(item, "status") == "permission" {
+                                String::from("Approval needed")
+                            } else if text(item, "status") == "error" {
+                                String::from("Failed")
+                            } else if cells > 0 {
+                                format!("{cells} cells")
+                            } else {
+                                String::from("No messages")
+                            };
+                            let response = ui.selectable_label(active, format!("{title}\n{meta}"));
+                            if response.clicked() {
+                                self.act(
+                                    serde_json::json!({"type": "select_session", "session": id}),
+                                );
+                            }
+                        }
+                    }
+                    ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+                        let context = snapshot.get("context").cloned().unwrap_or(Value::Null);
+                        let percent = context.get("percent").and_then(Value::as_u64).unwrap_or(0);
+                        ui.label(RichText::new(format!("Context {percent}%")).monospace());
+                        ui.label(RichText::new("Rust web backend").small().weak());
+                    });
+                });
+        }
+
+        if self.inspector_open {
+            egui::Panel::right("inspector")
+                .default_size(330.0)
+                .resizable(false)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for (id, label) in [
+                            ("context", "Context"),
+                            ("repl", "REPL"),
+                            ("run", "Run"),
+                            ("plugins", "Plugins"),
+                        ] {
+                            if ui
+                                .selectable_label(self.inspector_tab == id, label)
+                                .clicked()
+                            {
+                                self.inspector_tab = id.to_owned();
+                            }
+                        }
+                    });
+                    ui.separator();
+                    match self.inspector_tab.as_str() {
+                        "repl" => {
+                            ui.label(RichText::new("EXECUTIONS").small().weak());
+                            if let Some(blocks) =
+                                snapshot.get("transcript").and_then(Value::as_array)
+                            {
+                                for block in
+                                    blocks.iter().filter(|block| text(block, "type") == "cell")
+                                {
+                                    ui.label(format!(
+                                        "cell {} | {}",
+                                        block.get("n").and_then(Value::as_u64).unwrap_or(0),
+                                        text(block, "state")
+                                    ));
+                                }
+                            }
+                        }
+                        "run" => {
+                            let run = snapshot.get("run").cloned().unwrap_or(Value::Null);
+                            ui.label(
+                                RichText::new(format!("Run | {}", text(&run, "model")))
+                                    .small()
+                                    .weak(),
+                            );
+                            if let Some(events) = run.get("events").and_then(Value::as_array) {
+                                for event in events {
+                                    ui.label(RichText::new(text(event, "label")).strong());
+                                    ui.label(RichText::new(text(event, "detail")).small().weak());
+                                }
+                            }
+                        }
+                        "plugins" => {
+                            ui.label(RichText::new("Go UI plugins").small().weak());
+                            if let Some(nodes) = snapshot
+                                .get("plugin_pane")
+                                .and_then(|pane| pane.get("scene"))
+                                .and_then(|scene| scene.get("nodes"))
+                                .and_then(Value::as_array)
+                            {
+                                for node in nodes {
+                                    ui.label(RichText::new(text(node, "name")).strong());
+                                    ui.label(RichText::new(text(node, "text")).small());
+                                }
+                            }
+                            if let Some(plugins) = snapshot.get("plugins").and_then(Value::as_array)
+                            {
+                                for plugin in plugins {
+                                    ui.label(RichText::new(text(plugin, "name")).strong());
+                                    ui.label(
+                                        RichText::new(text(plugin, "description")).small().weak(),
+                                    );
+                                }
+                            }
+                        }
+                        _ => {
+                            let context = snapshot.get("context").cloned().unwrap_or(Value::Null);
+                            let percent =
+                                context.get("percent").and_then(Value::as_u64).unwrap_or(0);
+                            ui.label(format!("Context window {percent}%"));
+                            if let Some(sections) =
+                                context.get("sections").and_then(Value::as_array)
+                            {
+                                for section in sections {
+                                    let tokens =
+                                        section.get("tokens").and_then(Value::as_u64).unwrap_or(0);
+                                    ui.label(format!("{}  {tokens}", text(section, "label")));
+                                }
+                            }
+                            ui.separator();
+                            ui.label(
+                                RichText::new("ANNOTATIONS KEPT THROUGH COMPACTION")
+                                    .small()
+                                    .weak(),
+                            );
+                            let repl = snapshot.get("repl").cloned().unwrap_or(Value::Null);
+                            if let Some(annotations) =
+                                repl.get("annotations").and_then(Value::as_array)
+                            {
+                                for annotation in annotations {
+                                    ui.label(RichText::new(text(annotation, "name")).monospace());
+                                    ui.label(RichText::new(text(annotation, "summary")).small());
+                                    ui.label(
+                                        RichText::new(text(annotation, "state")).small().weak(),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                });
+        }
+
+        egui::Panel::bottom("composer").show(ui, |ui| {
+            let disabled = status == "streaming" || status == "permission";
+            ui.add_enabled_ui(!disabled, |ui| {
+                ui.horizontal(|ui| {
+                    let response = ui.add(
+                        egui::TextEdit::multiline(&mut self.draft)
+                            .hint_text("Message the agent…")
+                            .desired_rows(2)
+                            .desired_width(f32::INFINITY),
+                    );
+                    let enter = response.has_focus()
+                        && ui.input(|input| {
+                            input.key_pressed(egui::Key::Enter) && !input.modifiers.shift
+                        });
+                    if ui
+                        .add_enabled(!self.draft.trim().is_empty(), egui::Button::new("Send"))
+                        .clicked()
+                        || enter
+                    {
+                        let prompt = self.draft.trim().to_owned();
+                        if !prompt.is_empty() {
+                            self.act(serde_json::json!({"type": "submit", "text": prompt}));
+                        }
+                    }
+                });
+            });
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("AGENT").small().weak());
+                ui.label("Default");
+                let effort = snapshot.get("effort").cloned().unwrap_or(Value::Null);
+                if let Some(offered) = effort.get("offered").and_then(Value::as_array) {
+                    let current = text(&effort, "level");
+                    let mut selected = current.to_owned();
+                    egui::ComboBox::new("effort-picker", "Effort")
+                        .selected_text(if selected.is_empty() {
+                            "default"
+                        } else {
+                            current
+                        })
+                        .show_ui(ui, |ui| {
+                            for level in offered.iter().filter_map(Value::as_str) {
+                                if ui
+                                    .selectable_value(&mut selected, level.to_owned(), level)
+                                    .clicked()
+                                {
+                                    self.act(
+                                        serde_json::json!({"type": "set_effort", "level": level}),
+                                    );
+                                }
+                            }
+                        });
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        RichText::new("Enter send | Shift+Enter newline")
+                            .small()
+                            .weak(),
+                    );
+                });
+            });
+        });
+
+        egui::CentralPanel::default().show(ui, |ui| {
+            if let Some(error) = &self.error {
+                ui.colored_label(Color32::from_rgb(217, 87, 87), error);
+            }
+            egui::ScrollArea::vertical()
+                .stick_to_bottom(true)
+                .show(ui, |ui| {
+                    if let Some(blocks) = snapshot.get("transcript").and_then(Value::as_array) {
+                        for (index, block) in blocks.iter().enumerate() {
+                            ui.push_id(index, |ui| self.render_block(ui, block));
+                            ui.add_space(10.0);
+                        }
+                    }
+                });
+        });
+
+        if self.palette_open {
+            let mut palette_open = self.palette_open;
+            egui::Window::new("Command palette")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_TOP, [0.0, 80.0])
+                .open(&mut palette_open)
+                .show(ctx, |ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.palette_query)
+                            .hint_text("Search commands…"),
+                    );
+                    let commands = [
+                        ("new-session", "New session", "Create a fresh session"),
+                        (
+                            "toggle-inspector",
+                            "Toggle inspector",
+                            "Show or hide the inspector",
+                        ),
+                        ("style:loom", "Style: Loom", "Ink-blue working notebook"),
+                        ("style:folio", "Style: Folio", "Editorial calm"),
+                        ("style:signal", "Style: Signal", "High-contrast instrument"),
+                        ("help", "Keyboard shortcuts", "Open help"),
+                    ];
+                    let query = self.palette_query.to_lowercase();
+                    for (id, label, description) in commands {
+                        if !query.is_empty()
+                            && !label.to_lowercase().contains(&query)
+                            && !description.to_lowercase().contains(&query)
+                        {
+                            continue;
+                        }
+                        if ui.button(format!("{label}  —  {description}")).clicked() {
+                            self.palette_open = false;
+                            match id {
+                                "new-session" => {
+                                    self.act(serde_json::json!({"type": "new_session"}))
+                                }
+                                "toggle-inspector" => self.inspector_open = !self.inspector_open,
+                                "style:loom" | "style:folio" | "style:signal" => {
+                                    let style = id.strip_prefix("style:").unwrap_or("loom");
+                                    self.act(
+                                        serde_json::json!({"type": "set_style", "style": style}),
+                                    );
+                                }
+                                "help" => self.help_open = true,
+                                _ => {}
+                            }
+                        }
+                    }
+                });
+            self.palette_open = palette_open;
+        }
+        if self.help_open {
+            let mut help_open = self.help_open;
+            egui::Window::new("Keyboard shortcuts")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .open(&mut help_open)
+                .show(ctx, |ui| {
+                    ui.label("Ctrl K - Command palette");
+                    ui.label("Enter — Send prompt");
+                    ui.label("Shift+Enter — New line");
+                    ui.label("Esc — Close overlay");
+                    ui.label("F1 — Open help");
+                    ui.label("All controls remain reachable from the keyboard.");
+                });
+            self.help_open = help_open;
+        }
+        if let Some(artifact) = self.artifact.clone() {
+            let mut open = true;
+            egui::Window::new(text(&artifact, "title"))
+                .collapsible(false)
+                .resizable(true)
+                .default_size([640.0, 420.0])
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    ui.label(
+                        RichText::new(text(&artifact, "filename"))
+                            .monospace()
+                            .small(),
+                    );
+                    ui.separator();
+                    ui.monospace(text(&artifact, "content"));
+                });
+            if !open {
+                self.artifact = None;
+            }
+        }
+    }
+}
+
+impl AutomataGui {
+    fn render_block(&mut self, ui: &mut egui::Ui, block: &Value) {
+        match text(block, "type") {
+            "user" => {
+                egui::Frame::group(ui.style()).show(ui, |ui| {
+                    ui.label(RichText::new("YOU").small().weak());
+                    ui.label(text(block, "text"));
+                });
+            }
+            "thought" => {
+                let preview = text(block, "text").lines().next().unwrap_or("");
+                ui.collapsing(format!("Thought  {preview}"), |ui| {
+                    ui.label(text(block, "text"));
+                    ui.label(
+                        RichText::new("Working note — not a verified explanation.")
+                            .small()
+                            .weak(),
+                    );
+                });
+            }
+            "say" => {
+                let kind = text(block, "say_kind");
+                let title = text(block, "title");
+                if !title.is_empty() {
+                    ui.label(RichText::new(title.to_uppercase()).small().strong());
+                }
+                match kind {
+                    "math" => {
+                        egui::Frame::group(ui.style()).show(ui, |ui| {
+                            ui.vertical_centered(|ui| {
+                                ui.label(RichText::new(ascii_ui(text(block, "text"))).size(22.0));
+                                ui.label(RichText::new(text(block, "caption")).small().weak());
+                            });
+                        });
+                    }
+                    "diagram" => {
+                        egui::Frame::group(ui.style()).show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                if let Some(labels) = block.get("labels").and_then(Value::as_array)
+                                {
+                                    for (index, label) in
+                                        labels.iter().filter_map(Value::as_str).enumerate()
+                                    {
+                                        if index > 0 {
+                                            ui.label("->");
+                                        }
+                                        egui::Frame::group(ui.style()).show(ui, |ui| {
+                                            ui.label(ascii_ui(label));
+                                        });
+                                    }
+                                }
+                            });
+                            ui.label(
+                                RichText::new(ascii_ui(text(block, "caption")))
+                                    .small()
+                                    .weak(),
+                            );
+                        });
+                    }
+                    _ => {
+                        for line in text(block, "text").lines() {
+                            let line = line.trim();
+                            if line.is_empty() {
+                                continue;
+                            }
+                            if let Some(heading) = line.strip_prefix("## ") {
+                                ui.heading(heading);
+                            } else if let Some(item) = line.strip_prefix("- ") {
+                                ui.label(format!("• {item}"));
+                            } else {
+                                ui.label(line.replace("**", "").replace('`', ""));
+                            }
+                        }
+                        if let Some(artifacts) = block.get("artifacts").and_then(Value::as_array) {
+                            ui.horizontal_wrapped(|ui| {
+                                for artifact in artifacts {
+                                    if ui
+                                        .button(format!(
+                                            "{} — {}",
+                                            text(artifact, "title"),
+                                            text(artifact, "summary")
+                                        ))
+                                        .clicked()
+                                    {
+                                        self.artifact = Some(artifact.clone());
+                                    }
+                                }
+                            });
+                        }
+                    }
+                }
+            }
+            "closing" => {
+                egui::Frame::group(ui.style()).show(ui, |ui| {
+                    for line in text(block, "prose").lines() {
+                        let line = line.trim();
+                        if !line.is_empty() {
+                            ui.label(line.replace("**", "").replace('`', ""));
+                        }
+                    }
+                    ui.label(RichText::new("Closing").small().strong());
+                    for line in text(block, "summary").lines() {
+                        let line = line.trim();
+                        if !line.is_empty() {
+                            ui.label(line.replace("**", "").replace('`', ""));
+                        }
+                    }
+                    for (label, key) in [("Suggestions", "suggestions"), ("Questions", "questions")]
+                    {
+                        let items = block
+                            .get(key)
+                            .and_then(Value::as_array)
+                            .map(|entries| {
+                                entries
+                                    .iter()
+                                    .filter_map(Value::as_str)
+                                    .filter(|entry| !entry.trim().is_empty())
+                                    .collect::<Vec<_>>()
+                            })
+                            .unwrap_or_default();
+                        if items.is_empty() {
+                            continue;
+                        }
+                        ui.label(RichText::new(label).small().strong());
+                        for item in items {
+                            ui.label(format!("• {item}"));
+                        }
+                    }
+                });
+            }
+            "cell" => {
+                let n = block.get("n").and_then(Value::as_u64).unwrap_or(0);
+                let state = text(block, "state");
+                let label = match state {
+                    "error" => "FAILED",
+                    "cancelled" => "CANCELLED",
+                    "running" => "RUNNING",
+                    _ => "DONE",
+                };
+                egui::Frame::group(ui.style()).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("REPL cell {n} | {label}"))
+                                .monospace()
+                                .small(),
+                        );
+                        if let Some(of) = block.get("rerun_of").and_then(Value::as_u64) {
+                            ui.label(RichText::new(format!("rerun of cell {of}")).small().weak());
+                        }
+                        if state == "ok" && ui.button("Rerun").clicked() {
+                            self.act(serde_json::json!({"type": "rerun", "cell": n}));
+                        }
+                    });
+                    ui.monospace(text(block, "code"));
+                    if !text(block, "stdout").is_empty() {
+                        ui.separator();
+                        ui.monospace(text(block, "stdout").trim_end());
+                    }
+                    if !text(block, "result").is_empty() {
+                        ui.label(
+                            RichText::new(format!("=> {}", text(block, "result"))).monospace(),
+                        );
+                    }
+                    if !text(block, "traceback").is_empty() {
+                        ui.collapsing("Traceback", |ui| {
+                            ui.monospace(text(block, "traceback"));
+                        });
+                    }
+                });
+            }
+            "permission" => {
+                let state = text(block, "state").to_owned();
+                let id = text(block, "id").to_owned();
+                let action = text(block, "action").to_owned();
+                let ask = text(block, "ask").to_owned();
+                let options: Vec<String> = block
+                    .get("options")
+                    .and_then(Value::as_array)
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let answer = text(block, "answer").to_owned();
+                if action == "operator.ask" {
+                    egui::Frame::group(ui.style()).show(ui, |ui| {
+                        let heading = match state.as_str() {
+                            "answered" => "Question answered",
+                            "declined" => "Question declined",
+                            "expired" => "Question expired",
+                            "cancelled" => "Question cancelled",
+                            _ => "Question pending",
+                        };
+                        ui.label(RichText::new(heading).strong());
+                        ui.heading(ask);
+                        if !answer.is_empty() {
+                            ui.label(format!("Answer: {answer}"));
+                        }
+                        if state == "pending" {
+                            if options.is_empty() {
+                                ui.horizontal(|ui| {
+                                    ui.text_edit_singleline(&mut self.question_answer);
+                                    if ui.button("Send").clicked() {
+                                        let text = self.question_answer.trim().to_owned();
+                                        if !text.is_empty() {
+                                            self.act(serde_json::json!({"type": "ask_answer", "question": id, "text": text}));
+                                            self.question_answer.clear();
+                                        }
+                                    }
+                                    if ui.button("Decline").clicked() {
+                                        self.act(serde_json::json!({"type": "ask_answer", "question": id, "decline": true}));
+                                    }
+                                });
+                            } else {
+                                for (index, option) in options.iter().enumerate() {
+                                    if ui.button(format!("{}. {option}", index + 1)).clicked() {
+                                        self.act(serde_json::json!({"type": "ask_answer", "question": id, "index": index}));
+                                    }
+                                }
+                                if ui.button("Decline").clicked() {
+                                    self.act(serde_json::json!({"type": "ask_answer", "question": id, "decline": true}));
+                                }
+                            }
+                        }
+                    });
+                } else {
+                    egui::Frame::group(ui.style()).show(ui, |ui| {
+                        let heading = match state.as_str() {
+                            "approved" => "Permission approved",
+                            "denied" => "Permission denied",
+                            _ => "Permission pending",
+                        };
+                        ui.label(RichText::new(heading).strong());
+                        ui.heading(ask);
+                        ui.label(format!("action: {}   resource: {}", action, text(block, "resource")));
+                        for (label, key) in [
+                            ("requesting", "requesting"),
+                            ("need", "need"),
+                            ("pattern", "pattern"),
+                            ("consequence", "consequence"),
+                            ("winning rule", "winning_rule"),
+                            ("default", "default"),
+                        ] {
+                            let value = text(block, key);
+                            if !value.is_empty() {
+                                ui.label(format!("{label}: {value}"));
+                            }
+                        }
+                        if let Some(layers) = block.get("source_layers").and_then(Value::as_array) {
+                            let joined = layers
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            if !joined.is_empty() {
+                                ui.label(format!("source: {joined}"));
+                            }
+                        }
+                        if state == "pending" {
+                            ui.horizontal(|ui| {
+                                if ui.button("Deny").clicked() {
+                                    self.act(serde_json::json!({"type": "permission_answer", "permission": id, "decision": "deny"}));
+                                }
+                                if ui.button("Approve once").clicked() {
+                                    self.act(serde_json::json!({"type": "permission_answer", "permission": id, "decision": "once"}));
+                                }
+                                if ui.button("Session").clicked() {
+                                    self.act(serde_json::json!({"type": "permission_answer", "permission": id, "decision": "session"}));
+                                }
+                                if ui.button("Workspace").clicked() {
+                                    self.act(serde_json::json!({"type": "permission_answer", "permission": id, "decision": "workspace"}));
+                                }
+                                if ui.button("Global").clicked() {
+                                    self.act(serde_json::json!({"type": "permission_answer", "permission": id, "decision": "global"}));
+                                }
+                            });
+                        }
+                    });
+                }
+            }
+            _ => {
+                ui.label(text(block, "text"));
+            }
+        }
+    }
+}
+
+/// Run the GUI event loop.
+///
+/// # Errors
+///
+/// Returns an eframe startup error.
+pub fn run(client: BackendClient) -> eframe::Result {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1280.0, 800.0])
+            .with_min_inner_size([720.0, 520.0])
+            .with_title("Automata"),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Automata",
+        options,
+        Box::new(move |_cc| Ok(Box::new(AutomataGui::new(client)))),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{status_label, text};
+    use serde_json::json;
+
+    #[test]
+    fn status_labels_cover_every_ui_state() {
+        for (state, expected) in [
+            ("streaming", "Streaming"),
+            ("permission", "Permission"),
+            ("idle", "Idle"),
+            ("stopped", "Stopped"),
+            ("error", "Error"),
+            ("complete", "Complete"),
+        ] {
+            assert_eq!(status_label(state).0, expected);
+        }
+    }
+
+    #[test]
+    fn text_reads_json_fields() {
+        let value = json!({"title": "hello"});
+        assert_eq!(text(&value, "title"), "hello");
+        assert_eq!(text(&value, "missing"), "");
+    }
+}

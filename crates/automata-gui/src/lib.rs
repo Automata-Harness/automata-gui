@@ -72,9 +72,13 @@
 use std::time::{Duration, Instant};
 
 use automata_ui::ThemeCatalog;
+use automata_ui::document::{
+    ActionId, DocumentError, Intrinsic, ResolvedDocument, ResolvedItem, ResolvedNode, Scalar,
+    SurfaceFeatures, UiDocument, UiSurface,
+};
 use automata_ui::net::BackendClient;
 use eframe::egui::{self, Color32, RichText};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// Application state.
 pub struct AutomataGui {
@@ -220,6 +224,55 @@ fn status_label(status: &str) -> (&'static str, Color32) {
         "error" => ("Error", Color32::from_rgb(217, 87, 87)),
         _ => ("Complete", Color32::from_rgb(127, 217, 98)),
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct DocumentPalette {
+    text: Color32,
+    muted: Color32,
+    accent: Color32,
+    surface: Color32,
+    border: Color32,
+    danger: Color32,
+}
+
+fn document_role_colour(visuals: &egui::Visuals, role: &str) -> Color32 {
+    match role {
+        "text" => visuals
+            .override_text_color
+            .unwrap_or_else(|| visuals.text_color()),
+        "muted" => visuals.widgets.noninteractive.fg_stroke.color,
+        "accent" => visuals.hyperlink_color,
+        "surface" => visuals.faint_bg_color,
+        "border" => visuals.widgets.inactive.bg_stroke.color,
+        "danger" => visuals.error_fg_color,
+        _ => visuals.text_color(),
+    }
+}
+
+fn document_palette(ui: &egui::Ui) -> DocumentPalette {
+    let visuals = ui.visuals();
+    DocumentPalette {
+        text: document_role_colour(visuals, "text"),
+        muted: document_role_colour(visuals, "muted"),
+        accent: document_role_colour(visuals, "accent"),
+        surface: document_role_colour(visuals, "surface"),
+        border: document_role_colour(visuals, "border"),
+        danger: document_role_colour(visuals, "danger"),
+    }
+}
+
+/// Resolve the shared UI document carried by a snapshot for the GUI surface.
+///
+/// # Errors
+///
+/// Returns a named document diagnostic when the document is malformed.
+pub fn resolve_snapshot_ui_document(snapshot: &Value) -> Result<ResolvedDocument, DocumentError> {
+    let document = match snapshot.get("ui_document").filter(|value| !value.is_null()) {
+        Some(value) => UiDocument::parse_value(value)?,
+        None => UiDocument::parse_str(automata_ui::document::fixtures::RESPONSIVE_PANELS)?,
+    };
+    document.resolve(snapshot, &SurfaceFeatures::new(UiSurface::Gui))
 }
 
 impl eframe::App for AutomataGui {
@@ -555,6 +608,7 @@ impl AutomataGui {
         });
 
         egui::CentralPanel::default().show(ui, |ui| {
+            self.render_document_region(ui, &snapshot);
             if let Some(error) = &self.error {
                 ui.colored_label(Color32::from_rgb(217, 87, 87), error);
             }
@@ -660,6 +714,346 @@ impl AutomataGui {
             if !open {
                 self.artifact = None;
             }
+        }
+    }
+}
+
+impl AutomataGui {
+    fn render_document_region(&mut self, ui: &mut egui::Ui, snapshot: &Value) {
+        match resolve_snapshot_ui_document(snapshot) {
+            Ok(resolved) => {
+                let palette = document_palette(ui);
+                egui::Frame::group(ui.style())
+                    .fill(palette.surface)
+                    .stroke(egui::Stroke::new(1.0, palette.border))
+                    .show(ui, |ui| {
+                        let report = SurfaceFeatures::new(UiSurface::Gui).capability_report();
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new("Shared UI document")
+                                    .small()
+                                    .strong()
+                                    .color(palette.text),
+                            );
+                            ui.label(
+                                RichText::new(format!(
+                                    "schema {} | {} intrinsics | fallback {}",
+                                    resolved.schema_version,
+                                    report.supported.len(),
+                                    resolved.fallback_count()
+                                ))
+                                .small()
+                                .color(palette.muted),
+                            );
+                        });
+                        ui.separator();
+                        self.render_document_node(ui, &resolved.root, &palette);
+                    });
+                ui.add_space(8.0);
+            }
+            Err(error) => {
+                ui.colored_label(
+                    Color32::from_rgb(217, 87, 87),
+                    format!("Shared UI document error: {} ({})", error, error.code()),
+                );
+                ui.add_space(8.0);
+            }
+        }
+    }
+
+    fn render_document_node(
+        &mut self,
+        ui: &mut egui::Ui,
+        node: &ResolvedNode,
+        palette: &DocumentPalette,
+    ) {
+        match node {
+            ResolvedNode::Fallback { text, .. } => {
+                ui.label(RichText::new(text).italics().color(palette.danger));
+            }
+            ResolvedNode::Rendered {
+                id,
+                kind,
+                text,
+                title,
+                action,
+                hints,
+                props,
+                children,
+                items,
+            } => {
+                ui.push_id(["ui-document", id.as_str()], |ui| {
+                    let label = hints
+                        .get("gui.aria-label")
+                        .map(String::as_str)
+                        .or(title.as_deref())
+                        .or(text.as_deref())
+                        .unwrap_or(id.as_str());
+                    match kind {
+                        Intrinsic::Stack
+                        | Intrinsic::Column
+                        | Intrinsic::Box
+                        | Intrinsic::Border
+                        | Intrinsic::Card => {
+                            if *kind == Intrinsic::Card {
+                                egui::Frame::group(ui.style())
+                                    .fill(palette.surface)
+                                    .stroke(egui::Stroke::new(1.0, palette.border))
+                                    .show(ui, |ui| {
+                                        self.render_document_container(
+                                            ui,
+                                            title.as_deref(),
+                                            text.as_deref(),
+                                            children,
+                                            palette,
+                                        );
+                                    });
+                            } else {
+                                self.render_document_container(
+                                    ui,
+                                    title.as_deref(),
+                                    text.as_deref(),
+                                    children,
+                                    palette,
+                                );
+                            }
+                        }
+                        Intrinsic::Row | Intrinsic::TabStrip => {
+                            self.render_document_row(
+                                ui,
+                                *kind,
+                                title.as_deref(),
+                                text.as_deref(),
+                                children,
+                                items,
+                                palette,
+                            );
+                        }
+                        Intrinsic::Text | Intrinsic::Markdown | Intrinsic::Toast => {
+                            if let Some(title) = title {
+                                ui.label(RichText::new(title).strong().color(palette.text));
+                            }
+                            if let Some(text) = text {
+                                ui.label(RichText::new(text).color(palette.text));
+                            }
+                            for child in children {
+                                self.render_document_node(ui, child, palette);
+                            }
+                        }
+                        Intrinsic::HoverCard => {
+                            if let Some(title) = title {
+                                ui.label(
+                                    RichText::new(title).small().strong().color(palette.muted),
+                                );
+                            }
+                            if let Some(text) = text {
+                                ui.label(RichText::new(text).italics().color(palette.text));
+                            }
+                        }
+                        Intrinsic::Button => {
+                            let button_label =
+                                text.as_deref().or(title.as_deref()).unwrap_or(label);
+                            if ui
+                                .add(egui::Button::new(
+                                    RichText::new(button_label).color(palette.text),
+                                ))
+                                .clicked()
+                            {
+                                if let Some(action) = action {
+                                    self.act_document_action(*action, props);
+                                }
+                            }
+                        }
+                        Intrinsic::List | Intrinsic::Tree => {
+                            self.render_document_row(
+                                ui,
+                                *kind,
+                                title.as_deref(),
+                                text.as_deref(),
+                                children,
+                                items,
+                                palette,
+                            );
+                        }
+                        Intrinsic::Code | Intrinsic::Diff => {
+                            if let Some(text) = text {
+                                ui.label(RichText::new(text).monospace().color(palette.text));
+                            }
+                        }
+                        Intrinsic::Separator => {
+                            ui.separator();
+                        }
+                        Intrinsic::Progress => {
+                            let max = props
+                                .get("max")
+                                .map(Scalar::as_text)
+                                .and_then(|value| value.parse::<f64>().ok())
+                                .unwrap_or(100.0)
+                                .max(1.0);
+                            let value = props
+                                .get("value")
+                                .map(Scalar::as_text)
+                                .and_then(|value| value.parse::<f64>().ok())
+                                .or_else(|| {
+                                    text.as_deref().and_then(|value| value.parse::<f64>().ok())
+                                })
+                                .unwrap_or(0.0)
+                                .clamp(0.0, max);
+                            ui.add(
+                                egui::ProgressBar::new((value / max) as f32)
+                                    .desired_width(180.0)
+                                    .text(format!("{} / {}", value as u64, max as u64)),
+                            );
+                        }
+                        Intrinsic::Input | Intrinsic::Select => {
+                            let mut value = text.clone().unwrap_or_default();
+                            if *kind == Intrinsic::Input {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut value)
+                                        .hint_text(label)
+                                        .desired_width(180.0),
+                                );
+                            } else {
+                                ui.label(
+                                    RichText::new(format!("{label}: {value}")).color(palette.text),
+                                );
+                            }
+                        }
+                        Intrinsic::Toggle => {
+                            let mut checked = props
+                                .get("checked")
+                                .map(Scalar::as_text)
+                                .is_some_and(|value| value == "true" || value == "1");
+                            if ui
+                                .checkbox(&mut checked, text.as_deref().unwrap_or(label))
+                                .changed()
+                            {
+                                if let Some(action) = action {
+                                    self.act_document_action(*action, props);
+                                }
+                            }
+                        }
+                        Intrinsic::Overlay | Intrinsic::Modal | Intrinsic::Table => {
+                            egui::Frame::group(ui.style())
+                                .fill(palette.surface)
+                                .stroke(egui::Stroke::new(1.0, palette.border))
+                                .show(ui, |ui| {
+                                    self.render_document_container(
+                                        ui,
+                                        title.as_deref(),
+                                        text.as_deref(),
+                                        children,
+                                        palette,
+                                    );
+                                });
+                        }
+                        Intrinsic::SceneRef => {
+                            ui.label(
+                                RichText::new(
+                                    text.as_deref().unwrap_or("Embedded scene unavailable"),
+                                )
+                                .italics()
+                                .color(palette.danger),
+                            );
+                        }
+                    }
+                });
+            }
+        }
+    }
+
+    fn render_document_container(
+        &mut self,
+        ui: &mut egui::Ui,
+        title: Option<&str>,
+        text: Option<&str>,
+        children: &[ResolvedNode],
+        palette: &DocumentPalette,
+    ) {
+        if let Some(title) = title {
+            ui.label(RichText::new(title).strong().color(palette.accent));
+        }
+        if let Some(text) = text {
+            ui.label(RichText::new(text).color(palette.text));
+        }
+        for child in children {
+            self.render_document_node(ui, child, palette);
+        }
+    }
+
+    fn render_document_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        kind: Intrinsic,
+        title: Option<&str>,
+        text: Option<&str>,
+        children: &[ResolvedNode],
+        items: &[ResolvedItem],
+        palette: &DocumentPalette,
+    ) {
+        if let Some(title) = title {
+            ui.label(RichText::new(title).strong().color(palette.accent));
+        }
+        if let Some(text) = text {
+            ui.label(RichText::new(text).color(palette.text));
+        }
+        ui.horizontal_wrapped(|ui| {
+            for (index, item) in items.iter().enumerate() {
+                ui.push_id(index, |ui| {
+                    if kind == Intrinsic::TabStrip {
+                        let response = ui.selectable_label(
+                            item.active,
+                            RichText::new(&item.text).color(if item.active {
+                                palette.accent
+                            } else {
+                                palette.text
+                            }),
+                        );
+                        if response.clicked() {
+                            self.act(json!({"type": "select_session", "session": item.id}));
+                        }
+                    } else {
+                        ui.label(RichText::new(&item.text).color(palette.text));
+                    }
+                });
+            }
+            for child in children {
+                self.render_document_node(ui, child, palette);
+            }
+        });
+    }
+
+    fn act_document_action(
+        &mut self,
+        action: ActionId,
+        props: &std::collections::BTreeMap<String, Scalar>,
+    ) {
+        match action {
+            ActionId::NewSession => self.act(json!({"type": "new_session"})),
+            ActionId::Cancel => self.act(json!({"type": "cancel"})),
+            ActionId::Submit => {
+                let draft = self.draft.trim().to_owned();
+                if !draft.is_empty() {
+                    self.act(json!({"type": "submit", "text": draft}));
+                }
+            }
+            ActionId::SelectSession => {
+                if let Some(session) = props.get("session").map(Scalar::as_text) {
+                    self.act(json!({"type": "select_session", "session": session}));
+                }
+            }
+            ActionId::Toggle => {
+                self.inspector_open = !self.inspector_open;
+            }
+            ActionId::Dismiss => {
+                self.error = None;
+            }
+            ActionId::CloseSessionTab => {
+                if let Some(session) = props.get("session").map(Scalar::as_text) {
+                    self.act(json!({"type": "close_session_tab", "session": session}));
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -999,7 +1393,8 @@ pub fn resolve_ui_document(
 
 #[cfg(test)]
 mod tests {
-    use super::{status_label, text};
+    use super::{document_role_colour, status_label, text};
+    use eframe::egui::{Color32, Visuals};
     use serde_json::json;
 
     #[test]
@@ -1021,5 +1416,40 @@ mod tests {
         let value = json!({"title": "hello"});
         assert_eq!(text(&value, "title"), "hello");
         assert_eq!(text(&value, "missing"), "");
+    }
+
+    #[test]
+    fn document_palette_maps_theme_roles_to_egui_visuals() {
+        let mut visuals = Visuals::dark();
+        visuals.override_text_color = Some(Color32::from_rgb(1, 2, 3));
+        visuals.widgets.noninteractive.fg_stroke.color = Color32::from_rgb(4, 5, 6);
+        visuals.hyperlink_color = Color32::from_rgb(7, 8, 9);
+        visuals.faint_bg_color = Color32::from_rgb(10, 11, 12);
+        visuals.widgets.inactive.bg_stroke.color = Color32::from_rgb(13, 14, 15);
+        visuals.error_fg_color = Color32::from_rgb(16, 17, 18);
+        assert_eq!(
+            document_role_colour(&visuals, "text"),
+            Color32::from_rgb(1, 2, 3)
+        );
+        assert_eq!(
+            document_role_colour(&visuals, "muted"),
+            Color32::from_rgb(4, 5, 6)
+        );
+        assert_eq!(
+            document_role_colour(&visuals, "accent"),
+            Color32::from_rgb(7, 8, 9)
+        );
+        assert_eq!(
+            document_role_colour(&visuals, "surface"),
+            Color32::from_rgb(10, 11, 12)
+        );
+        assert_eq!(
+            document_role_colour(&visuals, "border"),
+            Color32::from_rgb(13, 14, 15)
+        );
+        assert_eq!(
+            document_role_colour(&visuals, "danger"),
+            Color32::from_rgb(16, 17, 18)
+        );
     }
 }

@@ -12,7 +12,10 @@ fn accessible_tree_exposes_controls_and_keyboard_overlays_traverse() {
 
     // Accessible names for the main controls in the pure-Rust GUI.
     for label in ["Sessions", "Commands Ctrl K", "?", "Inspector", "Send"] {
-        let _ = harness.get_by_label(label);
+        assert!(
+            harness.get_all_by_label_contains(label).count() >= 1,
+            "missing accessible control label {label}"
+        );
     }
     assert!(harness.get_all_by_label_contains("Context window").count() > 0);
 

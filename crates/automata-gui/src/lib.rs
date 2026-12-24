@@ -72,6 +72,7 @@
 use std::time::{Duration, Instant};
 
 use automata_ui::ThemeCatalog;
+use automata_ui::custom_pane::{CustomPaneSpec, PanePrimitive, PaneRender, parse_custom_pane};
 use automata_ui::document::{
     ActionId, DocumentError, Intrinsic, ResolvedDocument, ResolvedItem, ResolvedNode, Scalar,
     SurfaceFeatures, UiDocument, UiSurface,
@@ -299,6 +300,139 @@ fn status_label(status: &str) -> (&'static str, Color32) {
         "stopped" => ("Stopped", Color32::from_rgb(217, 87, 87)),
         "error" => ("Error", Color32::from_rgb(217, 87, 87)),
         _ => ("Complete", Color32::from_rgb(127, 217, 98)),
+    }
+}
+
+fn render_custom_pane_gui(
+    ui: &mut egui::Ui,
+    raw: &Value,
+    palette: &DocumentPalette,
+) -> Option<String> {
+    let spec = match parse_custom_pane(raw) {
+        Ok(spec) => spec,
+        Err(error) => {
+            ui.label(
+                RichText::new(format!("Custom pane unavailable: {}", error.code()))
+                    .italics()
+                    .color(palette.muted),
+            );
+            return None;
+        }
+    };
+    if !spec.supports(UiSurface::Gui) {
+        ui.label(
+            RichText::new(spec.fallback_text())
+                .italics()
+                .color(palette.muted),
+        );
+        return None;
+    }
+    ui.push_id(("custom-pane", spec.id.as_str()), |ui| {
+        ui.label(RichText::new(&spec.title).strong().color(palette.accent));
+        match &spec.render {
+            PaneRender::Canvas(canvas) => {
+                egui::Frame::group(ui.style())
+                    .fill(palette.surface)
+                    .stroke(egui::Stroke::new(1.0, palette.border))
+                    .show(ui, |ui| {
+                        for row in &canvas.rows {
+                            ui.label(
+                                RichText::new(row)
+                                    .monospace()
+                                    .color(palette.text)
+                                    .background_color(palette.surface),
+                            );
+                        }
+                    });
+            }
+            PaneRender::Scene(scene) => {
+                let width = f32::from(spec.max_width) * 6.0;
+                let height = f32::from(spec.max_height) * 8.0;
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+                let painter = ui.painter_at(rect);
+                render_custom_scene_painter(&painter, rect, &spec, &scene.primitives, palette);
+                for primitive in &scene.primitives {
+                    if let PanePrimitive::Text { text, .. } = primitive {
+                        ui.label(RichText::new(text).small().color(palette.text));
+                    }
+                }
+            }
+            PaneRender::Html(_) => {
+                ui.label(
+                    RichText::new(spec.fallback_text())
+                        .italics()
+                        .color(palette.muted),
+                );
+            }
+        }
+        let mut triggered = None;
+        if !spec.actions.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                for action in &spec.actions {
+                    if ui
+                        .button(RichText::new(action).small().color(palette.text))
+                        .clicked()
+                    {
+                        triggered = Some(action.clone());
+                    }
+                }
+            });
+        }
+        triggered
+    })
+    .inner
+}
+
+fn render_custom_scene_painter(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    spec: &CustomPaneSpec,
+    primitives: &[PanePrimitive],
+    palette: &DocumentPalette,
+) {
+    let unit_x = rect.width() / f32::from(spec.max_width.max(1));
+    let unit_y = rect.height() / f32::from(spec.max_height.max(1));
+    let point =
+        |x: u16, y: u16| rect.min + egui::vec2(f32::from(x) * unit_x, f32::from(y) * unit_y);
+    for primitive in primitives {
+        match primitive {
+            PanePrimitive::Rect {
+                x,
+                y,
+                width,
+                height,
+            } => {
+                let min = point(*x, *y);
+                let size = egui::vec2(f32::from(*width) * unit_x, f32::from(*height) * unit_y);
+                painter.rect_filled(
+                    egui::Rect::from_min_size(min, size),
+                    0.0,
+                    palette.accent.gamma_multiply(0.18),
+                );
+                painter.rect_stroke(
+                    egui::Rect::from_min_size(min, size),
+                    0.0,
+                    egui::Stroke::new(1.0, palette.border),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            PanePrimitive::Line { x1, y1, x2, y2 } => {
+                painter.line_segment(
+                    [point(*x1, *y1), point(*x2, *y2)],
+                    egui::Stroke::new(1.0, palette.accent),
+                );
+            }
+            PanePrimitive::Text { x, y, text } => {
+                painter.text(
+                    point(*x, *y),
+                    egui::Align2::LEFT_TOP,
+                    text,
+                    egui::FontId::monospace(unit_y.max(8.0)),
+                    palette.text,
+                );
+            }
+        }
     }
 }
 
@@ -660,6 +794,18 @@ impl AutomataGui {
                         }
                         "plugins" => {
                             ui.label(RichText::new("Go UI plugins").small().weak());
+                            if let Some(custom) = snapshot
+                                .get("plugin_pane")
+                                .and_then(|pane| pane.get("custom_pane"))
+                            {
+                                let palette = document_palette(ui);
+                                if let Some(action) =
+                                    render_custom_pane_gui(ui, custom, &palette)
+                                {
+                                    self.notice =
+                                        Some(format!("Custom pane action {} requested", action));
+                                }
+                            }
                             if let Some(nodes) = snapshot
                                 .get("plugin_pane")
                                 .and_then(|pane| pane.get("scene"))

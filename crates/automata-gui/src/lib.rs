@@ -1297,6 +1297,7 @@ impl AutomataGui {
                             ("graph", "Graph"),
                             ("plugins", "Plugins"),
                             ("automations", "Automations"),
+                            ("notifications", "Notifications"),
                         ] {
                             if ui
                                 .selectable_label(self.inspector_tab == id, label)
@@ -1467,6 +1468,87 @@ impl AutomataGui {
                                             }));
                                         }
                                     });
+                                }
+                            }
+                        }
+                        "notifications" => {
+                            let data = snapshot.get("notifications").cloned().unwrap_or(Value::Null);
+                            let enabled = data.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+                            ui.label(
+                                RichText::new(format!(
+                                    "Notifications | {}",
+                                    if enabled { "enabled" } else { "disabled (opt-in)" }
+                                ))
+                                .small()
+                                .weak(),
+                            );
+                            let quiet = data
+                                .get("quiet_hours")
+                                .is_some_and(|value| !value.is_null());
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .button(if enabled { "Disable" } else { "Enable" })
+                                    .clicked()
+                                {
+                                    self.act(json!({
+                                        "type": "notification_settings",
+                                        "enabled": !enabled,
+                                    }));
+                                }
+                                if ui.button("Send test").clicked() {
+                                    self.act(json!({
+                                        "type": "notification_test",
+                                        "event": "test",
+                                        "title": "GUI test notification",
+                                    }));
+                                }
+                                if quiet && ui.button("Clear quiet hours").clicked() {
+                                    self.act(json!({
+                                        "type": "notification_quiet",
+                                        "clear": true,
+                                    }));
+                                }
+                            });
+                            let channels = data
+                                .get("channels")
+                                .and_then(Value::as_object)
+                                .map_or(0, serde_json::Map::len);
+                            let rules = data
+                                .get("rules")
+                                .and_then(Value::as_array)
+                                .cloned()
+                                .unwrap_or_default();
+                            ui.label(
+                                RichText::new(format!(
+                                    "{channels} channels | {} rules",
+                                    rules.len()
+                                ))
+                                .small(),
+                            );
+                            for rule in rules {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} | {} | {}",
+                                        text(&rule, "id"),
+                                        text(&rule, "channel"),
+                                        text(&rule, "redaction"),
+                                    ))
+                                    .monospace(),
+                                );
+                            }
+                            if let Some(audit) = data.get("audit").and_then(Value::as_array) {
+                                ui.separator();
+                                ui.label(RichText::new("DELIVERY AUDIT").small().weak());
+                                for entry in audit.iter().rev().take(6) {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{} {} | {}",
+                                            text(entry, "rule"),
+                                            text(entry, "outcome"),
+                                            text(entry, "reason"),
+                                        ))
+                                        .small(),
+                                    );
                                 }
                             }
                         }

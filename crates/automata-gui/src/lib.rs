@@ -370,7 +370,7 @@ fn egui_key_token(key: egui::Key) -> String {
     }
 }
 
-fn egui_key_spec_matches(spec: &str, key: egui::Key, modifiers: &egui::Modifiers) -> bool {
+fn egui_key_spec_matches(spec: &str, key: egui::Key, modifiers: egui::Modifiers) -> bool {
     let lower = spec.to_lowercase();
     let parts: Vec<&str> = lower.split('+').collect();
     let Some((last, modifier_parts)) = parts.split_last() else {
@@ -431,7 +431,7 @@ fn plugin_command_for_input(ctx: &egui::Context, snapshot: Option<&Value>) -> Op
                 let keys = command.get("keys").and_then(Value::as_array)?;
                 keys.iter()
                     .filter_map(Value::as_str)
-                    .any(|spec| egui_key_spec_matches(spec, *key, modifiers))
+                    .any(|spec| egui_key_spec_matches(spec, *key, *modifiers))
                     .then(|| command.get("id").and_then(Value::as_str).map(str::to_owned))
                     .flatten()
             })

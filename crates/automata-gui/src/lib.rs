@@ -93,6 +93,7 @@ pub struct AutomataGui {
     help_open: bool,
     artifact: Option<Value>,
     error: Option<String>,
+    notice: Option<String>,
     last_poll: Instant,
     last_clicked: Instant,
     frame_count: u64,
@@ -116,6 +117,7 @@ impl AutomataGui {
             help_open: false,
             artifact: None,
             error: None,
+            notice: None,
             last_poll: Instant::now(),
             last_clicked: Instant::now(),
             frame_count: 0,
@@ -137,6 +139,7 @@ impl AutomataGui {
             Ok(snapshot) => {
                 self.snapshot = Some(snapshot);
                 self.error = None;
+                self.notice = None;
             }
             Err(error) => self.error = Some(error.to_string()),
         }
@@ -145,17 +148,90 @@ impl AutomataGui {
     fn act(&mut self, action: Value) {
         match self.client.action(&action) {
             Ok(value) => {
+                let effects = value
+                    .get("plugin_effects")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
                 if value.get("epoch").is_some() {
                     self.snapshot = Some(value);
                     self.error = None;
-                    if action.get("type").and_then(Value::as_str) == Some("submit") {
+                    self.notice = None;
+                    if matches!(
+                        action.get("type").and_then(Value::as_str),
+                        Some("submit" | "plugin_command")
+                    ) {
                         self.draft.clear();
                     }
+                    self.apply_plugin_effects(&effects);
                 } else if let Some(error) = value.get("error").and_then(Value::as_str) {
                     self.error = Some(error.to_owned());
                 }
             }
             Err(error) => self.error = Some(error.to_string()),
+        }
+    }
+
+    fn apply_plugin_effects(&mut self, effects: &[Value]) {
+        for effect in effects {
+            match effect.get("type").and_then(Value::as_str).unwrap_or("") {
+                "notify" => {
+                    if let Some(text) = effect.get("text").and_then(Value::as_str) {
+                        self.notice = Some(text.to_owned());
+                    }
+                }
+                "apply_style" => {
+                    if let (Some(name), Some(snapshot)) = (
+                        effect.get("style").and_then(Value::as_str),
+                        self.snapshot.as_mut(),
+                    ) {
+                        snapshot["style"] = json!(name);
+                    }
+                }
+                "apply_theme" => {
+                    if let (Some(name), Some(snapshot)) = (
+                        effect.get("theme").and_then(Value::as_str),
+                        self.snapshot.as_mut(),
+                    ) {
+                        snapshot["theme"] = json!(name);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn submit_draft(&mut self) {
+        let Some(snapshot) = self.snapshot.clone() else {
+            return;
+        };
+        let prompt = self.draft.trim().to_owned();
+        if prompt.is_empty() {
+            return;
+        }
+        let command = snapshot
+            .get("plugin_commands")
+            .and_then(Value::as_array)
+            .and_then(|commands| {
+                commands.iter().find_map(|command| {
+                    let slash_ok = command
+                        .get("contexts")
+                        .and_then(Value::as_array)
+                        .is_some_and(|contexts| {
+                            contexts
+                                .iter()
+                                .any(|context| context.as_str() == Some("slash"))
+                        });
+                    (slash_ok
+                        && command.get("slash").and_then(Value::as_str) == Some(prompt.as_str()))
+                    .then(|| command.get("id").and_then(Value::as_str).map(str::to_owned))
+                    .flatten()
+                })
+            });
+        if let Some(id) = command {
+            self.act(json!({"type": "plugin_command", "id": id}));
+        } else {
+            self.act(json!({"type": "submit", "text": prompt}));
         }
     }
 
@@ -275,6 +351,94 @@ pub fn resolve_snapshot_ui_document(snapshot: &Value) -> Result<ResolvedDocument
     document.resolve(snapshot, &SurfaceFeatures::new(UiSurface::Gui))
 }
 
+fn egui_key_token(key: egui::Key) -> String {
+    match key {
+        egui::Key::Enter => String::from("enter"),
+        egui::Key::Escape => String::from("esc"),
+        egui::Key::Tab => String::from("tab"),
+        egui::Key::ArrowUp => String::from("up"),
+        egui::Key::ArrowDown => String::from("down"),
+        egui::Key::ArrowLeft => String::from("left"),
+        egui::Key::ArrowRight => String::from("right"),
+        egui::Key::Backspace => String::from("backspace"),
+        egui::Key::Delete => String::from("delete"),
+        egui::Key::Home => String::from("home"),
+        egui::Key::End => String::from("end"),
+        egui::Key::PageUp => String::from("pageup"),
+        egui::Key::PageDown => String::from("pagedown"),
+        other => format!("{other:?}").to_lowercase(),
+    }
+}
+
+fn egui_key_spec_matches(spec: &str, key: egui::Key, modifiers: &egui::Modifiers) -> bool {
+    let lower = spec.to_lowercase();
+    let parts: Vec<&str> = lower.split('+').collect();
+    let Some((last, modifier_parts)) = parts.split_last() else {
+        return false;
+    };
+    let (mut ctrl, mut alt, mut shift) = (false, false, false);
+    for modifier in modifier_parts {
+        match *modifier {
+            "ctrl" | "control" => ctrl = true,
+            "alt" | "meta" => alt = true,
+            "shift" => shift = true,
+            _ => return false,
+        }
+    }
+    let actual_ctrl = modifiers.ctrl || modifiers.mac_cmd;
+    let actual_alt = modifiers.alt;
+    let actual_shift = modifiers.shift;
+    if ctrl != actual_ctrl || alt != actual_alt {
+        return false;
+    }
+    if last.len() > 1 && shift != actual_shift {
+        return false;
+    }
+    let token = egui_key_token(key);
+    if last.len() == 1 {
+        token == *last
+    } else {
+        token == *last || (token == "escape" && *last == "esc")
+    }
+}
+
+fn plugin_command_for_input(ctx: &egui::Context, snapshot: Option<&Value>) -> Option<String> {
+    let snapshot = snapshot?;
+    let commands = snapshot.get("plugin_commands").and_then(Value::as_array)?;
+    ctx.input(|input| {
+        input.events.iter().find_map(|event| {
+            let egui::Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } = event
+            else {
+                return None;
+            };
+            commands.iter().find_map(|command| {
+                let contexts_ok = command
+                    .get("contexts")
+                    .and_then(Value::as_array)
+                    .is_some_and(|contexts| {
+                        contexts.iter().any(|context| {
+                            matches!(context.as_str(), Some("global" | "conversation"))
+                        })
+                    });
+                if !contexts_ok {
+                    return None;
+                }
+                let keys = command.get("keys").and_then(Value::as_array)?;
+                keys.iter()
+                    .filter_map(Value::as_str)
+                    .any(|spec| egui_key_spec_matches(spec, *key, modifiers))
+                    .then(|| command.get("id").and_then(Value::as_str).map(str::to_owned))
+                    .flatten()
+            })
+        })
+    })
+}
+
 impl eframe::App for AutomataGui {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.ui_contents(ui);
@@ -308,8 +472,16 @@ impl AutomataGui {
             self.palette_open = !self.palette_open;
             self.palette_query.clear();
         }
-        if ctx.input(|input| input.key_pressed(egui::Key::F1)) {
+        let help_key = ctx.input(|input| input.key_pressed(egui::Key::F1));
+        if help_key {
             self.help_open = true;
+        }
+        if !escaped
+            && !command
+            && !help_key
+            && let Some(command_id) = plugin_command_for_input(ctx, self.snapshot.as_ref())
+        {
+            self.act(json!({"type": "plugin_command", "id": command_id}));
         }
         let Some(snapshot) = self.snapshot.clone() else {
             egui::CentralPanel::default().show(ui, |ui| {
@@ -564,10 +736,7 @@ impl AutomataGui {
                         .clicked()
                         || enter
                     {
-                        let prompt = self.draft.trim().to_owned();
-                        if !prompt.is_empty() {
-                            self.act(serde_json::json!({"type": "submit", "text": prompt}));
-                        }
+                        self.submit_draft();
                     }
                 });
             });
@@ -611,6 +780,9 @@ impl AutomataGui {
             self.render_document_region(ui, &snapshot);
             if let Some(error) = &self.error {
                 ui.colored_label(Color32::from_rgb(217, 87, 87), error);
+            }
+            if let Some(notice) = &self.notice {
+                ui.label(RichText::new(notice).strong());
             }
             egui::ScrollArea::vertical()
                 .stick_to_bottom(true)
@@ -672,6 +844,52 @@ impl AutomataGui {
                                 "help" => self.help_open = true,
                                 _ => {}
                             }
+                        }
+                    }
+                    let plugin_commands: Vec<(String, String, String)> = snapshot
+                        .get("plugin_commands")
+                        .and_then(Value::as_array)
+                        .map(|items| {
+                            items
+                                .iter()
+                                .filter(|command| {
+                                    command.get("palette").and_then(Value::as_bool) == Some(true)
+                                        && command
+                                            .get("contexts")
+                                            .and_then(Value::as_array)
+                                            .is_some_and(|contexts| {
+                                                contexts.iter().any(|context| {
+                                                    context.as_str() == Some("palette")
+                                                })
+                                            })
+                                })
+                                .filter_map(|command| {
+                                    let id = command.get("id").and_then(Value::as_str)?;
+                                    let title =
+                                        command.get("title").and_then(Value::as_str).unwrap_or(id);
+                                    let description = command
+                                        .get("description")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("");
+                                    Some((
+                                        id.to_owned(),
+                                        format!("Plugin command: {title}"),
+                                        description.to_owned(),
+                                    ))
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    for (id, label, description) in plugin_commands {
+                        if !query.is_empty()
+                            && !label.to_lowercase().contains(&query)
+                            && !description.to_lowercase().contains(&query)
+                        {
+                            continue;
+                        }
+                        if ui.button(format!("{label}  —  {description}")).clicked() {
+                            self.palette_open = false;
+                            self.act(json!({"type": "plugin_command", "id": id}));
                         }
                     }
                 });
@@ -1032,10 +1250,7 @@ impl AutomataGui {
             ActionId::NewSession => self.act(json!({"type": "new_session"})),
             ActionId::Cancel => self.act(json!({"type": "cancel"})),
             ActionId::Submit => {
-                let draft = self.draft.trim().to_owned();
-                if !draft.is_empty() {
-                    self.act(json!({"type": "submit", "text": draft}));
-                }
+                self.submit_draft();
             }
             ActionId::SelectSession => {
                 if let Some(session) = props.get("session").map(Scalar::as_text) {

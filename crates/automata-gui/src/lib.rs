@@ -2708,11 +2708,22 @@ impl AutomataGui {
             }
             for item in items {
                 ui.label(format!(
-                    "{} | {} | {} tokens",
+                    "{} | {} | {} | {} tokens",
                     text(item, "task"),
                     text(item, "status"),
+                    text(item, "role"),
                     item.get("tokens").and_then(Value::as_u64).unwrap_or(0)
                 ));
+                if let Some(trace) = item.get("trace").and_then(Value::as_array) {
+                    let lines: Vec<&str> = trace.iter().filter_map(Value::as_str).collect();
+                    if !lines.is_empty() {
+                        ui.collapsing("Trace", |ui| {
+                            for line in lines {
+                                ui.label(RichText::new(line).monospace().small());
+                            }
+                        });
+                    }
+                }
             }
         }
     }

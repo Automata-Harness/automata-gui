@@ -411,7 +411,7 @@ dependencies = [
 name = "automata-gui"
 version = "0.1.0"
 dependencies = [
- "automata-ui",
+ "automata-ui 0.1.0 (git+https://github.com/Automata-Harness/automata-base.git?rev=191dc3738343220bc026503136c25bba82f3e7f2)",
  "automata-web",
  "eframe",
  "egui",
@@ -494,6 +494,18 @@ dependencies = [
 [[package]]
 name = "automata-ui"
 version = "0.1.0"
+source = "git+https://github.com/Automata-Harness/automata-base.git?rev=191dc3738343220bc026503136c25bba82f3e7f2#191dc3738343220bc026503136c25bba82f3e7f2"
+dependencies = [
+ "pulldown-cmark",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "unicode-segmentation",
+]
+
+[[package]]
+name = "automata-ui"
+version = "0.1.0"
 source = "git+https://github.com/Automata-Harness/automata-base.git?rev=320eaed69ef73b5d1d30b8b6100e794182a1ac1e#320eaed69ef73b5d1d30b8b6100e794182a1ac1e"
 dependencies = [
  "pulldown-cmark",
@@ -514,7 +526,7 @@ dependencies = [
  "automata-proto",
  "automata-provider",
  "automata-secrets",
- "automata-ui",
+ "automata-ui 0.1.0 (git+https://github.com/Automata-Harness/automata-base.git?rev=320eaed69ef73b5d1d30b8b6100e794182a1ac1e)",
  "axum",
  "futures-util",
  "serde",

@@ -292,6 +292,60 @@ fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
+fn plugin_security_labels(snapshot: &serde_json::Value) -> Vec<String> {
+    let Some(plugins) = snapshot
+        .get("plugin_projections")
+        .and_then(|projections| projections.get("plugins"))
+        .and_then(serde_json::Value::as_array)
+    else {
+        return Vec::new();
+    };
+    let mut lines = Vec::new();
+    for plugin in plugins {
+        let name = text(plugin, "name");
+        let trust = plugin
+            .get("trust_label")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("unsigned");
+        let signature = plugin
+            .get("signature")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("unknown");
+        let isolation = plugin
+            .get("isolation")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("unknown");
+        let capabilities = plugin
+            .get("declared_capabilities")
+            .and_then(serde_json::Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .unwrap_or_default();
+        let mut line = format!("{name}: trust {trust} ({signature}) | isolation {isolation}");
+        if !capabilities.is_empty() {
+            line.push_str(&format!(" | capabilities {capabilities}"));
+        }
+        if let Some(warning) = plugin
+            .get("isolation_warning")
+            .and_then(serde_json::Value::as_str)
+            .or_else(|| {
+                plugin
+                    .get("trust_warning")
+                    .and_then(serde_json::Value::as_str)
+            })
+        {
+            line.push_str(&format!(" | warning: {warning}"));
+        }
+        lines.push(line);
+    }
+    lines
+}
+
 fn status_label(status: &str) -> (&'static str, Color32) {
     match status {
         "streaming" => ("Streaming", Color32::from_rgb(230, 180, 80)),
@@ -825,6 +879,9 @@ impl AutomataGui {
                                         RichText::new(text(plugin, "description")).small().weak(),
                                     );
                                 }
+                            }
+                            for label in plugin_security_labels(&snapshot) {
+                                ui.label(RichText::new(label).small().weak());
                             }
                         }
                         "automations" => {
@@ -1843,7 +1900,7 @@ pub fn resolve_ui_document(
 
 #[cfg(test)]
 mod tests {
-    use super::{document_role_colour, status_label, text};
+    use super::{document_role_colour, plugin_security_labels, status_label, text};
     use eframe::egui::{Color32, Visuals};
     use serde_json::json;
 
@@ -1901,5 +1958,35 @@ mod tests {
             document_role_colour(&visuals, "danger"),
             Color32::from_rgb(16, 17, 18)
         );
+    }
+    #[test]
+    fn plugin_security_labels_surface_trust_isolation_and_warnings() {
+        let snapshot = json!({
+            "plugin_projections": {
+                "plugins": [
+                    {
+                        "name": "signed",
+                        "trust_label": "signed:acme",
+                        "signature": "verified",
+                        "isolation": "sandbox:landlock",
+                        "declared_capabilities": ["tool:register", "ui:pane"]
+                    },
+                    {
+                        "name": "loose",
+                        "trust_label": "unsigned",
+                        "signature": "unsigned",
+                        "isolation": "unsandboxed",
+                        "isolation_warning": "runs UNSANDBOXED"
+                    }
+                ]
+            }
+        });
+        let labels = plugin_security_labels(&snapshot);
+        assert_eq!(labels.len(), 2);
+        assert!(labels[0].contains("signed:acme"), "{labels:?}");
+        assert!(labels[0].contains("sandbox:landlock"), "{labels:?}");
+        assert!(labels[0].contains("tool:register"), "{labels:?}");
+        assert!(labels[1].contains("unsigned"), "{labels:?}");
+        assert!(labels[1].contains("runs UNSANDBOXED"), "{labels:?}");
     }
 }

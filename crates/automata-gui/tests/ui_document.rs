@@ -1,7 +1,21 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use automata_gui::{resolve_ui_document, ui_document_capabilities};
 use automata_ui::document::{ResolvedNode, UiSurface, fixtures};
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 use serde_json::{Value, json};
+
+fn walk_node(node: &ResolvedNode, ids: &mut Vec<String>) {
+    ids.push(node.id().to_owned());
+    match node {
+        ResolvedNode::Rendered { children, .. } => {
+            for child in children {
+                walk_node(child, ids);
+            }
+        }
+        ResolvedNode::Fallback { .. } => {}
+    }
+}
 
 fn snapshot() -> Value {
     json!({
@@ -55,24 +69,12 @@ fn shared_ui_document_capabilities_and_fallback_for_gui() {
 
 #[test]
 fn shared_region_document_covers_every_region_and_overlay_changes_gui_resolution() {
-    use automata_ui::document::{ResolvedNode, fixtures};
     use automata_ui::regions::{DISPLAYED_REGIONS, merge_overlay, overlay_from_nodes};
 
     let resolved = resolve_ui_document(fixtures::REGIONS, &snapshot()).expect("regions resolve");
     assert_eq!(resolved.fallback_count(), 0);
     let mut ids = Vec::new();
-    fn walk(node: &ResolvedNode, ids: &mut Vec<String>) {
-        ids.push(node.id().to_owned());
-        match node {
-            ResolvedNode::Rendered { children, .. } => {
-                for child in children {
-                    walk(child, ids);
-                }
-            }
-            ResolvedNode::Fallback { .. } => {}
-        }
-    }
-    walk(&resolved.root, &mut ids);
+    walk_node(&resolved.root, &mut ids);
     for spec in DISPLAYED_REGIONS {
         assert!(
             ids.iter().any(|id| id == spec.id),
@@ -102,7 +104,7 @@ fn shared_region_document_covers_every_region_and_overlay_changes_gui_resolution
     let rendered =
         automata_gui::resolve_snapshot_ui_document(&snapshot).expect("gui resolve merged");
     let mut rendered_ids = Vec::new();
-    walk(&rendered.root, &mut rendered_ids);
+    walk_node(&rendered.root, &mut rendered_ids);
     for (index, spec) in DISPLAYED_REGIONS.iter().enumerate() {
         assert!(rendered_ids.iter().any(|id| id == spec.id), "{}", spec.id);
         let marker = format!("GUIREGION{index}");
@@ -110,8 +112,6 @@ fn shared_region_document_covers_every_region_and_overlay_changes_gui_resolution
         assert_eq!(text.get(spec.id).map(String::as_str), Some(marker.as_str()));
     }
     assert!(rendered_ids.iter().any(|id| id == "plugin.gui_extra"));
-    use egui_kittest::Harness;
-    use egui_kittest::kittest::Queryable;
     let app = automata_gui::AutomataGui::from_snapshot(snapshot);
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1280.0, 800.0))

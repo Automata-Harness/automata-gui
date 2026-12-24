@@ -99,6 +99,28 @@ pub struct AutomataGui {
     last_clicked: Instant,
     frame_count: u64,
     question_answer: String,
+    rename_draft: String,
+    confirm_delete: bool,
+    queue_next_round: bool,
+    rewind_dialog: Option<GuiRewind>,
+    rewind_restore_workspace: bool,
+    goal_objective: String,
+    goal_evidence: String,
+    graph_filter: String,
+    search_query: String,
+    attach_path: String,
+    attachments: Vec<Value>,
+    attachment_preview: Option<String>,
+    attachments_open: bool,
+    retry_action: Option<Value>,
+}
+
+/// Pending rewrite confirmation captured with the conversation revision.
+#[derive(Clone)]
+struct GuiRewind {
+    index: usize,
+    expected_revision: String,
+    preview: String,
 }
 
 impl AutomataGui {
@@ -123,6 +145,20 @@ impl AutomataGui {
             last_clicked: Instant::now(),
             frame_count: 0,
             question_answer: String::new(),
+            rename_draft: String::new(),
+            confirm_delete: false,
+            queue_next_round: false,
+            rewind_dialog: None,
+            rewind_restore_workspace: false,
+            goal_objective: String::new(),
+            goal_evidence: String::new(),
+            graph_filter: String::new(),
+            search_query: String::new(),
+            attach_path: String::new(),
+            attachments: Vec::new(),
+            attachment_preview: None,
+            attachments_open: false,
+            retry_action: None,
         }
     }
 
@@ -165,11 +201,16 @@ impl AutomataGui {
                         self.draft.clear();
                     }
                     self.apply_plugin_effects(&effects);
+                    self.retry_action = None;
                 } else if let Some(error) = value.get("error").and_then(Value::as_str) {
                     self.error = Some(error.to_owned());
+                    self.retry_action = Some(action);
                 }
             }
-            Err(error) => self.error = Some(error.to_string()),
+            Err(error) => {
+                self.error = Some(error.to_string());
+                self.retry_action = Some(action);
+            }
         }
     }
 
@@ -231,8 +272,214 @@ impl AutomataGui {
             });
         if let Some(id) = command {
             self.act(json!({"type": "plugin_command", "id": id}));
+            return;
+        }
+        if let Some(rest) = prompt.strip_prefix("/goal") {
+            let argument = rest.trim();
+            let mut request = match argument {
+                "" | "status" => json!({"type": "goal_action", "action": "get"}),
+                "pause" => json!({"type": "goal_action", "action": "pause"}),
+                "resume" => json!({"type": "goal_action", "action": "resume"}),
+                "clear" => json!({"type": "goal_action", "action": "clear"}),
+                other => {
+                    let mut tokens = None;
+                    let mut turns = None;
+                    let mut words = Vec::new();
+                    let mut index = 0;
+                    let parts: Vec<&str> = other.split_whitespace().collect();
+                    while index < parts.len() {
+                        match parts[index] {
+                            "--tokens" if index + 1 < parts.len() => {
+                                tokens = parts[index + 1].parse::<u64>().ok();
+                                index += 2;
+                            }
+                            "--turns" if index + 1 < parts.len() => {
+                                turns = parts[index + 1].parse::<u32>().ok();
+                                index += 2;
+                            }
+                            word => {
+                                words.push(word);
+                                index += 1;
+                            }
+                        }
+                    }
+                    let objective = words.join(" ");
+                    if objective.is_empty() {
+                        self.error = Some(String::from("a goal objective is required"));
+                        return;
+                    }
+                    let mut request = json!({
+                        "type": "goal_action", "action": "set", "objective": objective
+                    });
+                    if let Some(tokens) = tokens {
+                        request["tokens"] = json!(tokens);
+                    }
+                    if let Some(turns) = turns {
+                        request["turns"] = json!(turns);
+                    }
+                    request
+                }
+            };
+            if !request.get("action").is_some_and(Value::is_string) {
+                request["action"] = json!("get");
+            }
+            self.draft.clear();
+            self.act(request);
+            return;
+        }
+        let mode = if self.queue_next_round {
+            "next_round"
         } else {
-            self.act(json!({"type": "submit", "text": prompt}));
+            "queue"
+        };
+        self.act(json!({"type": "submit", "text": prompt, "mode": mode}));
+    }
+
+    fn request_rewind(&mut self, index: usize, preview: String) {
+        match self.client.action(&json!({"type": "rewind_revision"})) {
+            Ok(value) => {
+                if let Some(revision) = value.get("revision").and_then(Value::as_str) {
+                    self.rewind_dialog = Some(GuiRewind {
+                        index,
+                        expected_revision: revision.to_owned(),
+                        preview,
+                    });
+                    self.rewind_restore_workspace = false;
+                    self.error = None;
+                } else {
+                    self.error = Some(String::from(
+                        "the backend returned no conversation revision for rewind",
+                    ));
+                }
+            }
+            Err(error) => self.error = Some(error.to_string()),
+        }
+    }
+
+    fn take_queued(&mut self) {
+        match self.client.action(&json!({"type": "queue_take"})) {
+            Ok(value) => {
+                if value.get("epoch").is_some() {
+                    self.snapshot = Some(value.clone());
+                    self.error = None;
+                }
+                if let Some(text) = value
+                    .get("taken")
+                    .and_then(|taken| taken.get("text"))
+                    .and_then(Value::as_str)
+                {
+                    self.draft = text.to_owned();
+                    self.error = None;
+                } else {
+                    self.error = Some(String::from("no queued prompt to take"));
+                }
+            }
+            Err(error) => self.error = Some(error.to_string()),
+        }
+    }
+
+    fn upload_attachment_path(&mut self) {
+        let raw = self.attach_path.trim().to_owned();
+        if raw.is_empty() {
+            self.error = Some(String::from("an attachment path is required"));
+            return;
+        }
+        let path = std::path::Path::new(&raw);
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("attachment")
+            .to_owned();
+        match std::fs::metadata(path) {
+            Ok(metadata) if metadata.is_file() && metadata.len() <= 25 * 1024 * 1024 => {}
+            Ok(metadata) if metadata.is_file() => {
+                self.error = Some(String::from("attachment exceeds the 25 MiB limit"));
+                return;
+            }
+            Ok(_) => {
+                self.error = Some(String::from("attachment path is not a file"));
+                return;
+            }
+            Err(error) => {
+                self.error = Some(format!("attachment read failed: {error}"));
+                return;
+            }
+        }
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                self.error = Some(format!("attachment read failed: {error}"));
+                return;
+            }
+        };
+        let encoded = gui_base64_encode(&bytes);
+        match self.client.action(&json!({
+            "type": "attachment_put",
+            "name": name,
+            "data": encoded,
+        })) {
+            Ok(value) => {
+                if let Some(error) = value.get("error").and_then(Value::as_str) {
+                    self.error = Some(error.to_owned());
+                    return;
+                }
+                if let Some(attachment) = value.get("attachment").cloned() {
+                    let id = text(&attachment, "id").to_owned();
+                    let stored = text(&attachment, "name").to_owned();
+                    if !id.is_empty() {
+                        if !self.attachments.iter().any(|item| text(item, "id") == id) {
+                            self.attachments.insert(0, attachment);
+                        }
+                        if !self.draft.contains(&format!("@attachment:{id}")) {
+                            if !self.draft.is_empty() && !self.draft.ends_with(' ') {
+                                self.draft.push(' ');
+                            }
+                            self.draft
+                                .push_str(&format!("@attachment:{id} ({stored}) "));
+                        }
+                        self.attach_path.clear();
+                        self.error = None;
+                    }
+                }
+            }
+            Err(error) => self.error = Some(error.to_string()),
+        }
+    }
+
+    fn load_attachments(&mut self) {
+        match self.client.action(&json!({"type": "attachment_list"})) {
+            Ok(value) => {
+                if let Some(items) = value.get("items").and_then(Value::as_array) {
+                    self.attachments = items.clone();
+                }
+                self.attachments_open = true;
+                self.error = None;
+            }
+            Err(error) => self.error = Some(error.to_string()),
+        }
+    }
+
+    fn preview_attachment(&mut self, id: &str) {
+        match self
+            .client
+            .action(&json!({"type": "attachment_get", "id": id}))
+        {
+            Ok(value) => {
+                if let Some(error) = value.get("error").and_then(Value::as_str) {
+                    self.error = Some(error.to_owned());
+                    return;
+                }
+                let name = value
+                    .get("attachment")
+                    .and_then(|attachment| attachment.get("name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or(id);
+                let data = value.get("data").and_then(Value::as_str).unwrap_or("");
+                let decoded = gui_base64_decode(data);
+                self.attachment_preview = Some(gui_attachment_preview(name, &decoded));
+                self.error = None;
+            }
+            Err(error) => self.error = Some(error.to_string()),
         }
     }
 
@@ -277,6 +524,164 @@ impl AutomataGui {
         visuals.error_fg_color = colour("danger");
         ctx.set_visuals(visuals);
     }
+}
+
+fn gui_base64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = chunk.get(1).copied().map_or(0, u32::from);
+        let b2 = chunk.get(2).copied().map_or(0, u32::from);
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+fn gui_base64_decode(input: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut buffer = 0u32;
+    let mut bits = 0u32;
+    for byte in input.bytes() {
+        let value = match byte {
+            b'A'..=b'Z' => u32::from(byte - b'A'),
+            b'a'..=b'z' => u32::from(byte - b'a' + 26),
+            b'0'..=b'9' => u32::from(byte - b'0' + 52),
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            b' ' | b'\n' | b'\r' | b'\t' => continue,
+            _ => return out,
+        };
+        buffer = (buffer << 6) | value;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buffer >> bits) & 0xff) as u8);
+        }
+    }
+    out
+}
+
+fn gui_attachment_preview(name: &str, bytes: &[u8]) -> String {
+    let mut out = format!("{name} ({} bytes)\n", bytes.len());
+    let preview = &bytes[..bytes.len().min(65536)];
+    if let Ok(text) = std::str::from_utf8(preview) {
+        for (index, line) in text.lines().take(200).enumerate() {
+            if index > 0 {
+                out.push('\n');
+            }
+            out.push_str(line);
+        }
+        if text.lines().count() > 200 || bytes.len() > preview.len() {
+            out.push_str("\n... preview truncated");
+        }
+    } else {
+        for (index, chunk) in preview.chunks(16).take(32).enumerate() {
+            if index > 0 {
+                out.push('\n');
+            }
+            for byte in chunk {
+                out.push_str(&format!("{byte:02x} "));
+            }
+        }
+        out.push_str("\n... binary preview");
+    }
+    out
+}
+
+fn gui_draft_attachment_ids(draft: &str) -> Vec<String> {
+    let mut ids = Vec::new();
+    for part in draft.split("@attachment:").skip(1) {
+        let id: String = part
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .collect();
+        if !id.is_empty() && !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    ids
+}
+
+fn gui_remove_attachment_mention(draft: &str, id: &str) -> String {
+    let marker = format!("@attachment:{id}");
+    let Some(start) = draft.find(&marker) else {
+        return draft.to_owned();
+    };
+    let rest = &draft[start + marker.len()..];
+    let end = rest
+        .find(')')
+        .map(|offset| start + marker.len() + offset + 1)
+        .unwrap_or(start + marker.len());
+    let mut next = format!("{}{}", &draft[..start], &draft[end..]);
+    next = next.trim_end().to_owned();
+    if !next.is_empty() {
+        next.push(' ');
+    }
+    next
+}
+
+fn gui_block_matches(block: &Value, query_lower: &str) -> bool {
+    if query_lower.is_empty() {
+        return true;
+    }
+    let mut haystack = String::new();
+    for key in [
+        "text",
+        "title",
+        "summary",
+        "prose",
+        "code",
+        "stdout",
+        "result",
+        "traceback",
+        "ask",
+        "resource",
+        "id",
+    ] {
+        haystack.push_str(text(block, key));
+        haystack.push(' ');
+    }
+    for key in [
+        "annotations",
+        "labels",
+        "options",
+        "questions",
+        "suggestions",
+    ] {
+        if let Some(items) = block.get(key).and_then(Value::as_array) {
+            for item in items {
+                if let Some(value) = item.as_str() {
+                    haystack.push_str(value);
+                    haystack.push(' ');
+                }
+            }
+        }
+    }
+    haystack.to_lowercase().contains(query_lower)
+}
+
+fn gui_block_preview(block: &Value) -> String {
+    for key in ["text", "summary", "prose", "code", "ask", "title"] {
+        let value = text(block, key).trim();
+        if !value.is_empty() {
+            return value.chars().take(140).collect();
+        }
+    }
+    text(block, "id").to_owned()
 }
 
 fn ascii_ui(input: &str) -> String {
@@ -647,13 +1052,26 @@ impl AutomataGui {
         ctx.request_repaint_after(Duration::from_millis(120));
         let escaped = ctx.input(|input| input.key_pressed(egui::Key::Escape));
         if escaped {
-            if self.palette_open {
+            if self.rewind_dialog.is_some() {
+                self.rewind_dialog = None;
+            } else if self.attachments_open {
+                self.attachments_open = false;
+            } else if self.attachment_preview.is_some() {
+                self.attachment_preview = None;
+            } else if self.confirm_delete {
+                self.confirm_delete = false;
+            } else if self.palette_open {
                 self.palette_open = false;
             } else if self.help_open {
                 self.help_open = false;
             } else if self.artifact.is_some() {
                 self.artifact = None;
             }
+        }
+        let search_key =
+            ctx.input(|input| input.modifiers.command && input.key_pressed(egui::Key::F));
+        if search_key {
+            ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique("gui-search")));
         }
         let command = ctx.input(|input| input.modifiers.command && input.key_pressed(egui::Key::K));
         if command {
@@ -685,7 +1103,15 @@ impl AutomataGui {
             .and_then(Value::as_str)
             .unwrap_or("complete");
         let title = text(&session, "title");
-        let (label, colour) = status_label(status);
+        let paused = snapshot
+            .get("paused")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let (mut label, mut colour) = status_label(status);
+        if paused {
+            label = "Paused";
+            colour = Color32::from_rgb(230, 180, 80);
+        }
 
         egui::Panel::top("topbar").exact_size(48.0).show(ui, |ui| {
             ui.horizontal_centered(|ui| {
@@ -743,6 +1169,17 @@ impl AutomataGui {
                             self.act(serde_json::json!({"type": "cancel"}));
                         }
                     }
+                    if ui
+                        .button(if paused { "Resume" } else { "Pause" })
+                        .on_hover_text("Pause or resume the harness")
+                        .clicked()
+                    {
+                        self.act(if paused {
+                            serde_json::json!({"type": "harness_resume"})
+                        } else {
+                            serde_json::json!({"type": "harness_pause"})
+                        });
+                    }
                     ui.label(RichText::new(label).color(colour).strong());
                 });
             });
@@ -784,6 +1221,59 @@ impl AutomataGui {
                             }
                         }
                     }
+                    ui.separator();
+                    ui.label(RichText::new("SESSION ACTIONS").small().weak());
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.rename_draft)
+                            .id(egui::Id::unique("gui-rename"))
+                            .hint_text("Rename active session"),
+                    );
+                    if ui
+                        .add_enabled(
+                            !self.rename_draft.trim().is_empty(),
+                            egui::Button::new("Rename"),
+                        )
+                        .clicked()
+                    {
+                        let title = self.rename_draft.trim().to_owned();
+                        let session = snapshot
+                            .get("session")
+                            .and_then(|session| session.get("id"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_owned();
+                        if !session.is_empty() {
+                            self.act(json!({
+                                "type": "rename_session", "session": session, "title": title
+                            }));
+                            self.rename_draft.clear();
+                        }
+                    }
+                    if ui.button("Delete session").clicked() {
+                        self.confirm_delete = true;
+                    }
+                    if self.confirm_delete {
+                        ui.label(RichText::new("Delete this session and transcript?").small());
+                        ui.horizontal(|ui| {
+                            if ui.button("Confirm delete").clicked() {
+                                let session = snapshot
+                                    .get("session")
+                                    .and_then(|session| session.get("id"))
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_owned();
+                                if !session.is_empty() {
+                                    self.act(json!({
+                                        "type": "delete_session", "session": session
+                                    }));
+                                }
+                                self.confirm_delete = false;
+                            }
+                            if ui.button("Cancel").clicked() {
+                                self.confirm_delete = false;
+                            }
+                        });
+                    }
                     ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                         let context = snapshot.get("context").cloned().unwrap_or(Value::Null);
                         let percent = context.get("percent").and_then(Value::as_u64).unwrap_or(0);
@@ -803,6 +1293,8 @@ impl AutomataGui {
                             ("context", "Context"),
                             ("repl", "REPL"),
                             ("run", "Run"),
+                            ("goal", "Goal"),
+                            ("graph", "Graph"),
                             ("plugins", "Plugins"),
                             ("automations", "Automations"),
                         ] {
@@ -845,6 +1337,12 @@ impl AutomataGui {
                                     ui.label(RichText::new(text(event, "detail")).small().weak());
                                 }
                             }
+                        }
+                        "goal" => {
+                            self.render_goal_panel_gui(ui, &snapshot);
+                        }
+                        "graph" => {
+                            self.render_graph_panel_gui(ui, &snapshot);
                         }
                         "plugins" => {
                             ui.label(RichText::new("Go UI plugins").small().weak());
@@ -1004,34 +1502,168 @@ impl AutomataGui {
                                     );
                                 }
                             }
+                            Self::render_context_extras(ui, &snapshot);
                         }
                     }
                 });
         }
 
         egui::Panel::bottom("composer").show(ui, |ui| {
-            let disabled = status == "streaming" || status == "permission";
-            ui.add_enabled_ui(!disabled, |ui| {
-                ui.horizontal(|ui| {
-                    let response = ui.add(
-                        egui::TextEdit::multiline(&mut self.draft)
-                            .hint_text("Message the agent…")
-                            .desired_rows(2)
-                            .desired_width(f32::INFINITY),
+            let queue = snapshot
+                .get("queue")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let queue_paused = snapshot
+                .get("queue_paused")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let busy = status == "streaming" || status == "permission" || paused;
+            if !queue.is_empty()
+                || paused
+                || queue_paused.is_some()
+                || status == "streaming"
+                || status == "permission"
+            {
+                ui.horizontal_wrapped(|ui| {
+                    let state = if let Some(reason) = &queue_paused {
+                        reason.as_str()
+                    } else if paused {
+                        "harness paused"
+                    } else {
+                        "running"
+                    };
+                    ui.label(
+                        RichText::new(format!("Queue {} | {state}", queue.len()))
+                            .small()
+                            .strong(),
                     );
-                    let enter = response.has_focus()
-                        && ui.input(|input| {
-                            input.key_pressed(egui::Key::Enter) && !input.modifiers.shift
-                        });
                     if ui
-                        .add_enabled(!self.draft.trim().is_empty(), egui::Button::new("Send"))
+                        .button(if paused {
+                            "Resume harness"
+                        } else {
+                            "Pause harness"
+                        })
                         .clicked()
-                        || enter
                     {
-                        self.submit_draft();
+                        self.act(if paused {
+                            json!({"type": "harness_resume"})
+                        } else {
+                            json!({"type": "harness_pause"})
+                        });
+                    }
+                    if ui
+                        .button(if self.queue_next_round {
+                            "Next round"
+                        } else {
+                            "Next turn"
+                        })
+                        .on_hover_text("Queued prompt delivery mode")
+                        .clicked()
+                    {
+                        self.queue_next_round = !self.queue_next_round;
+                    }
+                    if ui
+                        .add_enabled(!queue.is_empty(), egui::Button::new("Take next"))
+                        .clicked()
+                    {
+                        self.take_queued();
+                    }
+                    if ui
+                        .add_enabled(!queue.is_empty(), egui::Button::new("Clear queue"))
+                        .clicked()
+                    {
+                        self.act(json!({"type": "queue_clear"}));
+                    }
+                    if queue_paused.is_some() && ui.button("Resume queue").clicked() {
+                        self.act(json!({"type": "queue_resume"}));
                     }
                 });
+                for item in &queue {
+                    let id = text(item, "id").to_owned();
+                    let item_text = text(item, "text").to_owned();
+                    let mode = if text(item, "mode") == "next_round" {
+                        "Next round"
+                    } else {
+                        "Next turn"
+                    };
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(mode).small().weak());
+                        ui.label(&item_text);
+                        if ui.button("Edit queued").clicked() {
+                            self.draft = item_text.clone();
+                            self.act(json!({"type": "queue_cancel", "id": id}));
+                        }
+                        if ui.button("Cancel queued").clicked() {
+                            self.act(json!({"type": "queue_cancel", "id": id}));
+                        }
+                    });
+                }
+                ui.separator();
+            }
+            ui.horizontal(|ui| {
+                let response = ui.add(
+                    egui::TextEdit::multiline(&mut self.draft)
+                        .hint_text("Message the agent...")
+                        .desired_rows(2)
+                        .desired_width(f32::INFINITY),
+                );
+                let enter = response.has_focus()
+                    && ui.input(|input| {
+                        input.key_pressed(egui::Key::Enter) && !input.modifiers.shift
+                    });
+                let send_label = if busy { "Queue" } else { "Send" };
+                if ui
+                    .add_enabled(!self.draft.trim().is_empty(), egui::Button::new(send_label))
+                    .clicked()
+                    || enter
+                {
+                    self.submit_draft();
+                }
             });
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Attachment path");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.attach_path)
+                        .id(egui::Id::unique("gui-attach-path"))
+                        .hint_text("/path/to/file")
+                        .desired_width(180.0),
+                );
+                if ui.button("Attach").clicked() {
+                    self.upload_attachment_path();
+                }
+                if ui.button("Attachments").clicked() {
+                    self.load_attachments();
+                }
+            });
+            let draft_ids = gui_draft_attachment_ids(&self.draft);
+            if !draft_ids.is_empty() {
+                let mut preview_id: Option<String> = None;
+                let mut remove_id: Option<String> = None;
+                ui.horizontal_wrapped(|ui| {
+                    for id in &draft_ids {
+                        let name = self
+                            .attachments
+                            .iter()
+                            .find(|item| text(item, "id") == id)
+                            .map(|item| text(item, "name").to_owned())
+                            .unwrap_or_else(|| id.clone());
+                        ui.label(format!("@{name}"));
+                        if ui.button(format!("Preview {name}")).clicked() {
+                            preview_id = Some(id.clone());
+                        }
+                        if ui.button(format!("Remove {name}")).clicked() {
+                            remove_id = Some(id.clone());
+                        }
+                    }
+                });
+                if let Some(id) = preview_id {
+                    self.preview_attachment(&id);
+                }
+                if let Some(id) = remove_id {
+                    self.draft = gui_remove_attachment_mention(&self.draft, &id);
+                }
+            }
             ui.horizontal(|ui| {
                 ui.label(RichText::new("AGENT").small().weak());
                 ui.label("Default");
@@ -1070,19 +1702,83 @@ impl AutomataGui {
 
         egui::CentralPanel::default().show(ui, |ui| {
             self.render_document_region(ui, &snapshot);
-            if let Some(error) = &self.error {
-                ui.colored_label(Color32::from_rgb(217, 87, 87), error);
+            let hidden = snapshot
+                .get("hidden_transcript")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            let mut clear_search = false;
+            let mut undo_rewind = false;
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Search transcript");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.search_query)
+                        .id(egui::Id::unique("gui-search"))
+                        .hint_text("Search transcript...")
+                        .desired_width(240.0),
+                );
+                if ui.button("Clear search").clicked() {
+                    clear_search = true;
+                }
+                if !self.search_query.trim().is_empty() {
+                    let query = self.search_query.trim().to_lowercase();
+                    let count =
+                        snapshot
+                            .get("transcript")
+                            .and_then(Value::as_array)
+                            .map_or(0, |blocks| {
+                                blocks
+                                    .iter()
+                                    .filter(|block| gui_block_matches(block, &query))
+                                    .count()
+                            });
+                    ui.label(format!("{count} matches"));
+                }
+                if hidden > 0 {
+                    ui.label(format!("{hidden} hidden by rewind"));
+                    if ui.button("Undo rewind").clicked() {
+                        undo_rewind = true;
+                    }
+                }
+            });
+            if clear_search {
+                self.search_query.clear();
             }
-            if let Some(notice) = &self.notice {
+            if undo_rewind {
+                self.act(json!({"type": "rewind_undo"}));
+            }
+            if let Some(error) = self.error.clone() {
+                ui.horizontal(|ui| {
+                    ui.colored_label(Color32::from_rgb(217, 87, 87), &error);
+                    if self.retry_action.is_some() {
+                        if ui.button("Retry").clicked()
+                            && let Some(action) = self.retry_action.take()
+                        {
+                            self.act(action);
+                        }
+                    } else if ui.button("Reconnect").clicked() {
+                        self.refresh();
+                    }
+                });
+            }
+            if let Some(notice) = self.notice.clone() {
                 ui.label(RichText::new(notice).strong());
             }
+            let query = self.search_query.trim().to_lowercase();
             egui::ScrollArea::vertical()
                 .stick_to_bottom(true)
                 .show(ui, |ui| {
                     if let Some(blocks) = snapshot.get("transcript").and_then(Value::as_array) {
+                        let mut shown = 0usize;
                         for (index, block) in blocks.iter().enumerate() {
-                            ui.push_id(index, |ui| self.render_block(ui, block));
+                            if !gui_block_matches(block, &query) {
+                                continue;
+                            }
+                            shown += 1;
+                            ui.push_id(index, |ui| self.render_block(ui, block, index));
                             ui.add_space(10.0);
+                        }
+                        if shown == 0 && !query.is_empty() {
+                            ui.label("No transcript matches.");
                         }
                     }
                 });
@@ -1110,6 +1806,34 @@ impl AutomataGui {
                         ("style:loom", "Style: Loom", "Ink-blue working notebook"),
                         ("style:folio", "Style: Folio", "Editorial calm"),
                         ("style:signal", "Style: Signal", "High-contrast instrument"),
+                        ("search", "Search transcript", "Filter transcript messages"),
+                        (
+                            "goal",
+                            "Goal panel",
+                            "Set, pause, complete or clear the goal",
+                        ),
+                        ("graph", "Graph inspector", "Inspect workspace graph facts"),
+                        (
+                            "attachments",
+                            "Manage attachments",
+                            "List session attachments",
+                        ),
+                        (
+                            "pause-harness",
+                            "Pause or resume harness",
+                            "Control prompt delivery",
+                        ),
+                        (
+                            "undo-rewind",
+                            "Undo last rewind",
+                            "Restore hidden transcript suffix",
+                        ),
+                        (
+                            "clear-queue",
+                            "Clear queued prompts",
+                            "Drop waiting follow-up prompts",
+                        ),
+                        ("reconnect", "Reconnect", "Reload state from the backend"),
                         ("help", "Keyboard shortcuts", "Open help"),
                     ];
                     let query = self.palette_query.to_lowercase();
@@ -1133,6 +1857,34 @@ impl AutomataGui {
                                         serde_json::json!({"type": "set_style", "style": style}),
                                     );
                                 }
+                                "search" => {
+                                    ui.ctx().memory_mut(|memory| {
+                                        memory.request_focus(egui::Id::unique("gui-search"))
+                                    });
+                                }
+                                "goal" => {
+                                    self.inspector_tab = String::from("goal");
+                                    self.inspector_open = true;
+                                }
+                                "graph" => {
+                                    self.inspector_tab = String::from("graph");
+                                    self.inspector_open = true;
+                                }
+                                "attachments" => self.load_attachments(),
+                                "pause-harness" => {
+                                    let paused = snapshot
+                                        .get("paused")
+                                        .and_then(Value::as_bool)
+                                        .unwrap_or(false);
+                                    self.act(if paused {
+                                        json!({"type": "harness_resume"})
+                                    } else {
+                                        json!({"type": "harness_pause"})
+                                    });
+                                }
+                                "undo-rewind" => self.act(json!({"type": "rewind_undo"})),
+                                "clear-queue" => self.act(json!({"type": "queue_clear"})),
+                                "reconnect" => self.refresh(),
                                 "help" => self.help_open = true,
                                 _ => {}
                             }
@@ -1196,10 +1948,11 @@ impl AutomataGui {
                 .open(&mut help_open)
                 .show(ctx, |ui| {
                     ui.label("Ctrl K - Command palette");
-                    ui.label("Enter — Send prompt");
-                    ui.label("Shift+Enter — New line");
-                    ui.label("Esc — Close overlay");
-                    ui.label("F1 — Open help");
+                    ui.label("Ctrl F - Search transcript");
+                    ui.label("Enter - Send prompt");
+                    ui.label("Shift+Enter - New line");
+                    ui.label("Esc - Close overlay");
+                    ui.label("F1 - Open help");
                     ui.label("All controls remain reachable from the keyboard.");
                 });
             self.help_open = help_open;
@@ -1223,6 +1976,110 @@ impl AutomataGui {
                 });
             if !open {
                 self.artifact = None;
+            }
+        }
+        if let Some(dialog) = self.rewind_dialog.clone() {
+            let mut open = true;
+            let mut action: Option<Value> = None;
+            let mut cancel = false;
+            egui::Window::new("Rewind conversation")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    ui.label(&dialog.preview);
+                    ui.label(
+                        RichText::new("Later messages are hidden from this conversation; the audit log keeps them.")
+                            .small()
+                            .weak(),
+                    );
+                    ui.checkbox(
+                        &mut self.rewind_restore_workspace,
+                        "Also restore workspace Git checkpoint",
+                    );
+                    ui.horizontal(|ui| {
+                        if ui.button("Confirm rewind").clicked() {
+                            action = Some(json!({
+                                "type": "rewind",
+                                "index": dialog.index,
+                                "expected_revision": dialog.expected_revision,
+                                "restore_workspace": self.rewind_restore_workspace,
+                            }));
+                        }
+                        if ui.button("Fork from here").clicked() {
+                            action = Some(json!({
+                                "type": "rewind_fork",
+                                "index": dialog.index,
+                                "expected_revision": dialog.expected_revision,
+                            }));
+                        }
+                        if ui.button("Cancel rewind").clicked() {
+                            cancel = true;
+                        }
+                    });
+                });
+            if let Some(action) = action {
+                self.act(action);
+                self.rewind_dialog = None;
+            } else if !open || cancel {
+                self.rewind_dialog = None;
+            }
+        }
+        if self.attachments_open {
+            let attachments = self.attachments.clone();
+            let mut open = true;
+            let mut preview: Option<String> = None;
+            let mut close_clicked = false;
+            egui::Window::new("Session attachments")
+                .collapsible(false)
+                .resizable(true)
+                .default_size([460.0, 320.0])
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    if attachments.is_empty() {
+                        ui.label("No stored attachments for this session.");
+                    }
+                    for item in &attachments {
+                        let id = text(item, "id");
+                        let name = text(item, "name");
+                        let kind = text(item, "kind");
+                        let bytes = item.get("bytes").and_then(Value::as_u64).unwrap_or(0);
+                        ui.horizontal(|ui| {
+                            ui.label(format!("{name} | {kind} | {bytes} bytes"));
+                            if ui.button(format!("Preview {name}")).clicked() {
+                                preview = Some(id.to_owned());
+                            }
+                        });
+                    }
+                    if ui.button("Close attachments").clicked() {
+                        close_clicked = true;
+                    }
+                });
+            if close_clicked {
+                open = false;
+            }
+            if let Some(id) = preview {
+                self.preview_attachment(&id);
+            }
+            if !open {
+                self.attachments_open = false;
+            }
+        }
+        if let Some(preview) = self.attachment_preview.clone() {
+            let mut open = true;
+            egui::Window::new("Attachment preview")
+                .collapsible(false)
+                .resizable(true)
+                .default_size([560.0, 360.0])
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    ui.monospace(&preview);
+                });
+            if !open {
+                self.attachment_preview = None;
             }
         }
     }
@@ -1566,7 +2423,221 @@ impl AutomataGui {
 }
 
 impl AutomataGui {
-    fn render_block(&mut self, ui: &mut egui::Ui, block: &Value) {
+    fn render_goal_panel_gui(&mut self, ui: &mut egui::Ui, snapshot: &Value) {
+        let goal = snapshot.get("goal").cloned().unwrap_or(Value::Null);
+        if goal.is_object() {
+            ui.label(RichText::new("GOAL").small().weak());
+            ui.label(RichText::new(text(&goal, "objective")).strong());
+            ui.label(
+                RichText::new(format!("status {}", text(&goal, "status")))
+                    .small()
+                    .strong(),
+            );
+            ui.label(format!(
+                "tokens {} / {} | turns {} / {}",
+                goal.get("tokens_used").and_then(Value::as_u64).unwrap_or(0),
+                goal.get("token_budget")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
+                goal.get("turns_used").and_then(Value::as_u64).unwrap_or(0),
+                goal.get("turn_budget").and_then(Value::as_u64).unwrap_or(0),
+            ));
+            let evidence = text(&goal, "evidence");
+            if !evidence.is_empty() {
+                ui.label(format!("evidence: {evidence}"));
+            }
+        } else {
+            ui.label("No goal set for this session.");
+        }
+        ui.separator();
+        ui.label("Objective");
+        ui.add(
+            egui::TextEdit::singleline(&mut self.goal_objective)
+                .id(egui::Id::unique("gui-goal-objective"))
+                .hint_text("What should the agent finish?"),
+        );
+        let mut action: Option<Value> = None;
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Set goal").clicked() {
+                let objective = self.goal_objective.trim().to_owned();
+                if objective.is_empty() {
+                    self.error = Some(String::from("a goal objective is required"));
+                } else {
+                    action = Some(json!({
+                        "type": "goal_action", "action": "set", "objective": objective
+                    }));
+                    self.goal_objective.clear();
+                }
+            }
+            if ui.button("Pause goal").clicked() {
+                action = Some(json!({"type": "goal_action", "action": "pause"}));
+            }
+            if ui.button("Resume goal").clicked() {
+                action = Some(json!({"type": "goal_action", "action": "resume"}));
+            }
+            if ui.button("Clear goal").clicked() {
+                action = Some(json!({"type": "goal_action", "action": "clear"}));
+            }
+        });
+        ui.separator();
+        ui.label("Completion evidence");
+        ui.add(
+            egui::TextEdit::singleline(&mut self.goal_evidence)
+                .id(egui::Id::unique("gui-goal-evidence"))
+                .hint_text("Proof that the objective is done"),
+        );
+        if ui.button("Complete goal").clicked() {
+            let evidence = self.goal_evidence.trim().to_owned();
+            if evidence.is_empty() {
+                self.error = Some(String::from("evidence is required to complete a goal"));
+            } else {
+                action = Some(json!({
+                    "type": "goal_action", "action": "complete", "evidence": evidence
+                }));
+                self.goal_evidence.clear();
+            }
+        }
+        if let Some(action) = action {
+            self.act(action);
+        }
+    }
+
+    fn render_graph_panel_gui(&mut self, ui: &mut egui::Ui, snapshot: &Value) {
+        let graph = snapshot.get("graph").cloned().unwrap_or(Value::Null);
+        let nodes = graph
+            .get("nodes")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let edges = graph
+            .get("edges")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        ui.label(RichText::new("GRAPH INSPECTOR").small().weak());
+        ui.add(
+            egui::TextEdit::singleline(&mut self.graph_filter)
+                .id(egui::Id::unique("gui-graph-filter"))
+                .hint_text("Filter nodes and edges..."),
+        );
+        let filter = self.graph_filter.trim().to_lowercase();
+        let matches = |value: &Value, fields: &[&str]| -> bool {
+            filter.is_empty()
+                || fields.iter().any(|field| {
+                    value
+                        .get(*field)
+                        .and_then(Value::as_str)
+                        .is_some_and(|field_value| field_value.to_lowercase().contains(&filter))
+                })
+        };
+        let visible_nodes: Vec<&Value> = nodes
+            .iter()
+            .filter(|node| matches(node, &["id", "kind", "label", "path", "detail"]))
+            .collect();
+        let visible_edges: Vec<&Value> = edges
+            .iter()
+            .filter(|edge| matches(edge, &["from", "to", "kind"]))
+            .collect();
+        ui.label(format!(
+            "{} / {} nodes | {} / {} edges",
+            visible_nodes.len(),
+            nodes.len(),
+            visible_edges.len(),
+            edges.len()
+        ));
+        if nodes.is_empty() {
+            ui.label("No graph index data is available for this session.");
+            return;
+        }
+        if visible_nodes.is_empty() {
+            ui.label("No graph nodes match this filter.");
+        }
+        for node in visible_nodes {
+            let id = text(node, "id");
+            ui.label(format!(
+                "{} | {} | {}:{} | {}",
+                text(node, "label"),
+                text(node, "kind"),
+                text(node, "path"),
+                node.get("line").and_then(Value::as_u64).unwrap_or(0),
+                if text(node, "detail").is_empty() {
+                    id
+                } else {
+                    text(node, "detail")
+                }
+            ));
+        }
+        for edge in visible_edges {
+            ui.label(format!(
+                "{} -> {} | {}",
+                text(edge, "from"),
+                text(edge, "to"),
+                text(edge, "kind")
+            ));
+        }
+    }
+
+    fn render_context_extras(ui: &mut egui::Ui, snapshot: &Value) {
+        ui.separator();
+        ui.label(RichText::new("INSTRUCTIONS").small().weak());
+        if let Some(items) = snapshot.get("instructions").and_then(Value::as_array) {
+            if items.is_empty() {
+                ui.label(
+                    RichText::new("No instruction fragments recorded.")
+                        .small()
+                        .weak(),
+                );
+            }
+            for item in items {
+                ui.label(format!(
+                    "{} | {} | {} | {} tokens",
+                    text(item, "name"),
+                    text(item, "kind"),
+                    text(item, "source"),
+                    item.get("tokens").and_then(Value::as_u64).unwrap_or(0)
+                ));
+            }
+        }
+        ui.separator();
+        ui.label(RichText::new("SYMBOLS").small().weak());
+        if let Some(items) = snapshot.get("symbols").and_then(Value::as_array) {
+            if items.is_empty() {
+                ui.label(RichText::new("No annotated symbols yet.").small().weak());
+            }
+            for item in items {
+                ui.label(format!(
+                    "{} | {} | {}:{}",
+                    text(item, "name"),
+                    text(item, "kind"),
+                    text(item, "source"),
+                    item.get("line").and_then(Value::as_u64).unwrap_or(0)
+                ));
+            }
+        }
+        ui.separator();
+        ui.label(RichText::new("SUBAGENTS").small().weak());
+        if let Some(items) = snapshot.get("subagents").and_then(Value::as_array) {
+            if items.is_empty() {
+                ui.label(
+                    RichText::new("No subagent runs in this session.")
+                        .small()
+                        .weak(),
+                );
+            }
+            for item in items {
+                ui.label(format!(
+                    "{} | {} | {} tokens",
+                    text(item, "task"),
+                    text(item, "status"),
+                    item.get("tokens").and_then(Value::as_u64).unwrap_or(0)
+                ));
+            }
+        }
+    }
+}
+
+impl AutomataGui {
+    fn render_block(&mut self, ui: &mut egui::Ui, block: &Value, index: usize) {
         match text(block, "type") {
             "user" => {
                 egui::Frame::group(ui.style()).show(ui, |ui| {
@@ -1852,6 +2923,15 @@ impl AutomataGui {
                 ui.label(text(block, "text"));
             }
         }
+        let kind = text(block, "type");
+        if matches!(kind, "user" | "say" | "closing" | "thought") && !text(block, "id").is_empty() {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(text(block, "id")).small().weak());
+                if ui.button("Rewind message").clicked() {
+                    self.request_rewind(index, gui_block_preview(block));
+                }
+            });
+        }
     }
 }
 
@@ -1900,7 +2980,11 @@ pub fn resolve_ui_document(
 
 #[cfg(test)]
 mod tests {
-    use super::{document_role_colour, plugin_security_labels, status_label, text};
+    use super::{
+        document_role_colour, gui_attachment_preview, gui_base64_decode, gui_base64_encode,
+        gui_block_matches, gui_draft_attachment_ids, gui_remove_attachment_mention,
+        plugin_security_labels, status_label, text,
+    };
     use eframe::egui::{Color32, Visuals};
     use serde_json::json;
 
@@ -1988,5 +3072,58 @@ mod tests {
         assert!(labels[0].contains("tool:register"), "{labels:?}");
         assert!(labels[1].contains("unsigned"), "{labels:?}");
         assert!(labels[1].contains("runs UNSANDBOXED"), "{labels:?}");
+    }
+
+    #[test]
+    fn base64_and_attachment_preview_round_trip_and_bound_output() {
+        let encoded = gui_base64_encode(
+            b"hello attachment
+line two
+",
+        );
+        assert_eq!(encoded, "aGVsbG8gYXR0YWNobWVudApsaW5lIHR3bwo=");
+        assert_eq!(
+            gui_base64_decode(&encoded),
+            b"hello attachment
+line two
+"
+        );
+        let preview = gui_attachment_preview(
+            "note.txt",
+            b"hello attachment
+line two
+",
+        );
+        assert!(preview.contains("note.txt (26 bytes)"), "{preview}");
+        assert!(preview.contains("hello attachment"), "{preview}");
+        let binary = gui_attachment_preview("blob.bin", &[0xff, 0x00, 0x10]);
+        assert!(binary.contains("ff 00 10"), "{binary}");
+    }
+
+    #[test]
+    fn draft_attachment_mentions_parse_and_remove_one_at_a_time() {
+        let draft = "check @attachment:att-1 (a.txt) and @attachment:att-2 (b.txt) ";
+        assert_eq!(
+            gui_draft_attachment_ids(draft),
+            vec![String::from("att-1"), String::from("att-2")]
+        );
+        let removed = gui_remove_attachment_mention(draft, "att-1");
+        assert!(!removed.contains("att-1"), "{removed}");
+        assert!(removed.contains("att-2"), "{removed}");
+    }
+
+    #[test]
+    fn transcript_search_matches_nested_fields_and_rejects_unrelated_text() {
+        let block = json!({
+            "type": "cell",
+            "id": "cell-0",
+            "code": "feed(chunk)",
+            "stdout": "closed and valid",
+            "annotations": ["commit_ready"]
+        });
+        assert!(gui_block_matches(&block, ""));
+        assert!(gui_block_matches(&block, "feed(chunk)"));
+        assert!(gui_block_matches(&block, "commit_ready"));
+        assert!(!gui_block_matches(&block, "unrelated"));
     }
 }

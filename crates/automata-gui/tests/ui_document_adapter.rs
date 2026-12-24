@@ -34,6 +34,64 @@ fn shared_document_region_maps_tabs_hover_and_fallback_in_egui() {
 }
 
 #[test]
+fn hostile_document_fails_closed_and_host_permission_remains_rendered() {
+    let web = automata_web::WebState::new(0);
+    let mut snapshot = web
+        .apply_sync(&json!({"type": "reset", "scenario": "permission"}))
+        .expect("permission scenario");
+    snapshot["ui_document"] = json!({
+        "schema_version": 1,
+        "root": {
+            "id": "permission.approval",
+            "kind": "modal",
+            "text": "Approve permission"
+        }
+    });
+    let error = resolve_snapshot_ui_document(&snapshot).expect_err("protected region refused");
+    assert_eq!(error.code(), "document.protected_region");
+    snapshot["ui_document"] = json!({
+        "schema_version": 1,
+        "root": {"id": "ordinary.button", "kind": "button", "action": "trust_decision"}
+    });
+    let error = resolve_snapshot_ui_document(&snapshot).expect_err("protected action refused");
+    assert_eq!(error.code(), "document.protected_region");
+    let app = AutomataGui::from_snapshot(snapshot);
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1280.0, 800.0))
+        .build_ui_state(|ui, app| app.ui_contents(ui), app);
+    harness.run_steps(3);
+    assert!(
+        harness
+            .get_all_by_label_contains("Shared UI document error")
+            .count()
+            >= 1,
+        "hostile document error banner visible"
+    );
+    assert!(
+        harness
+            .get_all_by_label_contains("document.protected_region")
+            .count()
+            >= 1,
+        "protected region diagnostic visible"
+    );
+    assert!(
+        harness.get_all_by_label_contains("Approve once").count() >= 1,
+        "host permission control remains host-rendered"
+    );
+    assert!(
+        harness.get_all_by_label_contains("Deny").count() >= 1,
+        "host deny control remains host-rendered"
+    );
+    assert!(
+        harness
+            .get_all_by_label_contains("Apply the parser patch")
+            .count()
+            >= 1,
+        "host permission question remains visible"
+    );
+}
+
+#[test]
 fn document_override_snapshot_changes_egui_region_output() {
     let web = automata_web::WebState::new(0);
     let snapshot = web

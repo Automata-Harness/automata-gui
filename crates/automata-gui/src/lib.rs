@@ -616,6 +616,7 @@ impl AutomataGui {
                             ("repl", "REPL"),
                             ("run", "Run"),
                             ("plugins", "Plugins"),
+                            ("automations", "Automations"),
                         ] {
                             if ui
                                 .selectable_label(self.inspector_tab == id, label)
@@ -677,6 +678,94 @@ impl AutomataGui {
                                     ui.label(
                                         RichText::new(text(plugin, "description")).small().weak(),
                                     );
+                                }
+                            }
+                        }
+                        "automations" => {
+                            let data = snapshot.get("automations").cloned().unwrap_or(Value::Null);
+                            let paused = data.get("paused").and_then(Value::as_bool).unwrap_or(false);
+                            ui.label(
+                                RichText::new(if paused {
+                                    "Durable automations | paused"
+                                } else {
+                                    "Durable automations | running"
+                                })
+                                .small()
+                                .weak(),
+                            );
+                            if ui
+                                .button(if paused { "Resume" } else { "Pause" })
+                                .clicked()
+                            {
+                                self.act(json!({
+                                    "type": if paused { "automation_resume" } else { "automation_pause" }
+                                }));
+                            }
+                            if let Some(items) =
+                                data.get("automations").and_then(Value::as_array)
+                            {
+                                for item in items {
+                                    let id = text(item, "id");
+                                    let enabled = item
+                                        .get("enabled")
+                                        .and_then(Value::as_bool)
+                                        .unwrap_or(false);
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{} | {} | last={}",
+                                            text(item, "name"),
+                                            if enabled { "enabled" } else { "disabled" },
+                                            item.get("last_run")
+                                                .map(|run| text(run, "status"))
+                                                .unwrap_or("-"),
+                                        ))
+                                        .strong(),
+                                    );
+                                    ui.horizontal(|ui| {
+                                        if ui.button("Run now").clicked() {
+                                            self.act(json!({
+                                                "type": "automation_run_now",
+                                                "id": id,
+                                            }));
+                                        }
+                                        if ui
+                                            .button(if enabled { "Disable" } else { "Enable" })
+                                            .clicked()
+                                        {
+                                            self.act(json!({
+                                                "type": if enabled { "automation_disable" } else { "automation_enable" },
+                                                "id": id,
+                                            }));
+                                        }
+                                    });
+                                }
+                            }
+                            if let Some(approvals) =
+                                data.get("pending_approvals").and_then(Value::as_array)
+                            {
+                                for approval in approvals {
+                                    let occurrence = text(approval, "id");
+                                    ui.label(
+                                        RichText::new(format!("Approval needed: {occurrence}"))
+                                            .small()
+                                            .strong(),
+                                    );
+                                    ui.horizontal(|ui| {
+                                        if ui.button("Approve").clicked() {
+                                            self.act(json!({
+                                                "type": "automation_approve",
+                                                "occurrence": occurrence,
+                                                "approve": true,
+                                            }));
+                                        }
+                                        if ui.button("Deny").clicked() {
+                                            self.act(json!({
+                                                "type": "automation_approve",
+                                                "occurrence": occurrence,
+                                                "approve": false,
+                                            }));
+                                        }
+                                    });
                                 }
                             }
                         }

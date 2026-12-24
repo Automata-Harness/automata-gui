@@ -1,4 +1,4 @@
 # Pinned sibling repositories for component CI and fresh-clone bootstrap.
 [repo]
 "automata-base" = { repository = "Automata-Harness/automata-base", commit = "8c4722a9af46383b41f2b80fb9b25e06e288af31" }
-"automata-daemon" = { repository = "Automata-Harness/automata-daemon", commit = "cb90a48d77750cf785e29e58c328023f4d682e65" }
+"automata-daemon" = { repository = "Automata-Harness/automata-daemon", commit = "8643807a476addcbd19837aadde189bb45736e8e" }

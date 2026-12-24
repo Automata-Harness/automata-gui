@@ -1000,3 +1000,26 @@ mod tests {
         assert_eq!(text(&value, "missing"), "");
     }
 }
+
+/// Advertise the shared UI document intrinsics supported by the GUI.
+#[must_use]
+pub fn ui_document_capabilities() -> automata_ui::document::CapabilityReport {
+    automata_ui::document::SurfaceFeatures::new(automata_ui::document::UiSurface::Gui)
+        .capability_report()
+}
+
+/// Parse and validate one shared UI document and resolve it for the GUI.
+///
+/// # Errors
+///
+/// Returns a named document diagnostic when the document is malformed.
+pub fn resolve_ui_document(
+    input: &str,
+    snapshot: &serde_json::Value,
+) -> Result<automata_ui::document::ResolvedDocument, automata_ui::document::DocumentError> {
+    let document = automata_ui::document::UiDocument::parse_str(input)?;
+    document.resolve(
+        snapshot,
+        &automata_ui::document::SurfaceFeatures::new(automata_ui::document::UiSurface::Gui),
+    )
+}

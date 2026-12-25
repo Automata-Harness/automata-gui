@@ -199,7 +199,9 @@ fn gui_preferences_path() -> Option<std::path::PathBuf> {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .filter(|value| !value.is_empty())
         .map(std::path::PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".config")))?;
+        .or_else(|| {
+            std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".config"))
+        })?;
     Some(base.join("automata").join("gui").join("preferences.toml"))
 }
 
@@ -1901,105 +1903,108 @@ impl AutomataGui {
             _ => 48.0,
         };
 
-        egui::Panel::top("topbar").exact_size(topbar_h).show(ui, |ui| {
-            ui.horizontal_centered(|ui| {
-                if show_sidebar
-                    && ui
-                        .button("Sessions")
-                        .on_hover_text("Toggle sessions")
-                        .clicked()
-                {
-                    self.sidebar_open = !self.sidebar_open;
-                }
-                ui.label(RichText::new("automata / harness").monospace().strong());
-                ui.separator();
-                ui.label(RichText::new(title).strong());
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if show_inspector && ui.button("Inspector").clicked() {
-                        self.inspector_open = !self.inspector_open;
+        egui::Panel::top("topbar")
+            .exact_size(topbar_h)
+            .show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    if show_sidebar
+                        && ui
+                            .button("Sessions")
+                            .on_hover_text("Toggle sessions")
+                            .clicked()
+                    {
+                        self.sidebar_open = !self.sidebar_open;
                     }
-                    if ui.button("?").clicked() {
-                        self.help_open = true;
-                    }
-                    if ui.button("Commands Ctrl K").clicked() {
-                        self.palette_open = !self.palette_open;
-                        self.palette_query.clear();
-                    }
-                    let style = snapshot
-                        .get("style")
-                        .and_then(Value::as_str)
-                        .unwrap_or("loom");
-                    let mut current = style.to_owned();
-                    let choices = gui_style_choices(&snapshot);
-                    let current_label = choices
-                        .iter()
-                        .find(|(value, _)| value == &current)
-                        .map_or_else(|| current.clone(), |(_, label)| label.clone());
-                    egui::ComboBox::new("style-picker", "Style")
-                        .selected_text(current_label)
-                        .show_ui(ui, |ui| {
-                            for (value, label) in choices {
-                                if ui
-                                    .selectable_value(&mut current, value.clone(), label)
-                                    .clicked()
-                                {
-                                    save_style_preference(&value);
-                                    self.act(
+                    ui.label(RichText::new("automata / harness").monospace().strong());
+                    ui.separator();
+                    ui.label(RichText::new(title).strong());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if show_inspector && ui.button("Inspector").clicked() {
+                            self.inspector_open = !self.inspector_open;
+                        }
+                        if ui.button("?").clicked() {
+                            self.help_open = true;
+                        }
+                        if ui.button("Commands Ctrl K").clicked() {
+                            self.palette_open = !self.palette_open;
+                            self.palette_query.clear();
+                        }
+                        let style = snapshot
+                            .get("style")
+                            .and_then(Value::as_str)
+                            .unwrap_or("loom");
+                        let mut current = style.to_owned();
+                        let choices = gui_style_choices(&snapshot);
+                        let current_label = choices
+                            .iter()
+                            .find(|(value, _)| value == &current)
+                            .map_or_else(|| current.clone(), |(_, label)| label.clone());
+                        egui::ComboBox::new("style-picker", "Style")
+                            .selected_text(current_label)
+                            .show_ui(ui, |ui| {
+                                for (value, label) in choices {
+                                    if ui
+                                        .selectable_value(&mut current, value.clone(), label)
+                                        .clicked()
+                                    {
+                                        save_style_preference(&value);
+                                        self.act(
                                         serde_json::json!({"type": "set_style", "style": value}),
                                     );
+                                    }
+                                }
+                            });
+                        let current_theme = tokens::theme_from_snapshot(&snapshot);
+                        let catalog = automata_ui::ThemeCatalog::bundled();
+                        let themes = catalog.themes();
+                        let next_theme = themes
+                            .iter()
+                            .position(|item| item.name == current_theme.name)
+                            .map_or(0, |index| (index + 1) % themes.len());
+                        if let Some(next) = themes.get(next_theme)
+                            && ui
+                                .button(format!("Theme: {}", current_theme.label))
+                                .on_hover_text("Switch GUI theme")
+                                .clicked()
+                            && let Some(current) = self.snapshot.as_mut()
+                        {
+                            current["theme"] = json!(next.name);
+                        }
+                        ui.checkbox(&mut self.reduced_motion, "Reduce motion");
+                        if !observer {
+                            if status == "streaming" || status == "permission" {
+                                if ui
+                                    .button(
+                                        RichText::new("Stop")
+                                            .color(tokens::colour(&theme, "warning")),
+                                    )
+                                    .clicked()
+                                {
+                                    self.act(serde_json::json!({"type": "cancel"}));
                                 }
                             }
-                        });
-                    let current_theme = tokens::theme_from_snapshot(&snapshot);
-                    let catalog = automata_ui::ThemeCatalog::bundled();
-                    let themes = catalog.themes();
-                    let next_theme = themes
-                        .iter()
-                        .position(|item| item.name == current_theme.name)
-                        .map_or(0, |index| (index + 1) % themes.len());
-                    if let Some(next) = themes.get(next_theme)
-                        && ui
-                            .button(format!("Theme: {}", current_theme.label))
-                            .on_hover_text("Switch GUI theme")
-                            .clicked()
-                        && let Some(current) = self.snapshot.as_mut()
-                    {
-                        current["theme"] = json!(next.name);
-                    }
-                    ui.checkbox(&mut self.reduced_motion, "Reduce motion");
-                    if !observer {
-                        if status == "streaming" || status == "permission" {
                             if ui
-                                .button(
-                                    RichText::new("Stop").color(tokens::colour(&theme, "warning")),
-                                )
+                                .button(if paused { "Resume" } else { "Pause" })
+                                .on_hover_text("Pause or resume the harness")
                                 .clicked()
                             {
-                                self.act(serde_json::json!({"type": "cancel"}));
+                                self.act(if paused {
+                                    serde_json::json!({"type": "harness_resume"})
+                                } else {
+                                    serde_json::json!({"type": "harness_pause"})
+                                });
                             }
+                        } else {
+                            ui.label(
+                                RichText::new("Read-only observer")
+                                    .color(tokens::colour(&theme, "focus"))
+                                    .strong(),
+                            );
                         }
-                        if ui
-                            .button(if paused { "Resume" } else { "Pause" })
-                            .on_hover_text("Pause or resume the harness")
-                            .clicked()
-                        {
-                            self.act(if paused {
-                                serde_json::json!({"type": "harness_resume"})
-                            } else {
-                                serde_json::json!({"type": "harness_pause"})
-                            });
-                        }
-                    } else {
-                        ui.label(
-                            RichText::new("Read-only observer")
-                                .color(tokens::colour(&theme, "focus"))
-                                .strong(),
-                        );
-                    }
-                    ui.label(RichText::new(label).color(colour).strong());
+                        ui.label(RichText::new(label).color(colour).strong());
+                    });
                 });
             });
-        });
 
         if show_sidebar {
             let sidebar_w = match style_name {
@@ -2053,7 +2058,8 @@ impl AutomataGui {
                                 .get("state")
                                 .and_then(Value::as_str)
                                 .unwrap_or("idle");
-                            let unread = terminal.get("unread").and_then(Value::as_u64).unwrap_or(0);
+                            let unread =
+                                terminal.get("unread").and_then(Value::as_u64).unwrap_or(0);
                             let mut label = format!("{id} | {state}");
                             if unread > 0 {
                                 label.push_str(&format!(" | {unread}"));
@@ -2138,7 +2144,11 @@ impl AutomataGui {
         }
 
         if show_inspector {
-            let inspector_w = if style_name == "foundry" { 316.0 } else { 330.0 };
+            let inspector_w = if style_name == "foundry" {
+                316.0
+            } else {
+                330.0
+            };
             egui::Panel::right("inspector")
                 .default_size(inspector_w)
                 .resizable(false)
@@ -2920,13 +2930,11 @@ impl AutomataGui {
                 }
                 return;
             }
-            egui::CollapsingHeader::new(
-                RichText::new("Workspace panels").small().weak(),
-            )
-            .default_open(false)
-            .show(ui, |ui| {
-                self.render_document_region(ui, &snapshot);
-            });
+            egui::CollapsingHeader::new(RichText::new("Workspace panels").small().weak())
+                .default_open(false)
+                .show(ui, |ui| {
+                    self.render_document_region(ui, &snapshot);
+                });
             let hidden = snapshot
                 .get("hidden_transcript")
                 .and_then(Value::as_array)
@@ -2946,15 +2954,16 @@ impl AutomataGui {
                 }
                 if !self.search_query.trim().is_empty() {
                     let query = self.search_query.trim().to_lowercase();
-                    let count = snapshot
-                        .get("transcript")
-                        .and_then(Value::as_array)
-                        .map_or(0, |blocks| {
-                            blocks
-                                .iter()
-                                .filter(|block| gui_block_matches(block, &query))
-                                .count()
-                        });
+                    let count =
+                        snapshot
+                            .get("transcript")
+                            .and_then(Value::as_array)
+                            .map_or(0, |blocks| {
+                                blocks
+                                    .iter()
+                                    .filter(|block| gui_block_matches(block, &query))
+                                    .count()
+                            });
                     ui.label(format!("{count} matches"));
                 }
                 if hidden > 0 {
@@ -3015,10 +3024,8 @@ impl AutomataGui {
                         let ids = terminals
                             .iter()
                             .map(|terminal| {
-                                let id = terminal
-                                    .get("id")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("main");
+                                let id =
+                                    terminal.get("id").and_then(Value::as_str).unwrap_or("main");
                                 let state = terminal
                                     .get("state")
                                     .and_then(Value::as_str)
@@ -3074,9 +3081,21 @@ impl AutomataGui {
                         ("style:loom", "Style: Loom", "Ink-blue working notebook"),
                         ("style:folio", "Style: Folio", "Editorial calm"),
                         ("style:signal", "Style: Signal", "High-contrast instrument"),
-                        ("style:atrium", "Style: Atrium", "Daylight studio with pill tabs and open margins"),
-                        ("style:foundry", "Style: Foundry", "Warm graphite workshop with numbered tabs and square edges"),
-                        ("style:nocturne", "Style: Nocturne", "Plum dusk reading room with centered quiet tabs"),
+                        (
+                            "style:atrium",
+                            "Style: Atrium",
+                            "Daylight studio with pill tabs and open margins",
+                        ),
+                        (
+                            "style:foundry",
+                            "Style: Foundry",
+                            "Warm graphite workshop with numbered tabs and square edges",
+                        ),
+                        (
+                            "style:nocturne",
+                            "Style: Nocturne",
+                            "Plum dusk reading room with centered quiet tabs",
+                        ),
                         ("search", "Search transcript", "Filter transcript messages"),
                         (
                             "goal",
@@ -4084,9 +4103,9 @@ impl AutomataGui {
             .terminal_selected
             .as_deref()
             .filter(|wanted| {
-                terminals.iter().any(|terminal| {
-                    terminal.get("id").and_then(Value::as_str) == Some(*wanted)
-                })
+                terminals
+                    .iter()
+                    .any(|terminal| terminal.get("id").and_then(Value::as_str) == Some(*wanted))
             })
             .map(str::to_owned)
             .unwrap_or_else(|| {
@@ -4218,13 +4237,7 @@ impl AutomataGui {
                         }
                     });
             });
-        self.render_replay_journal_gui(
-            ui,
-            snapshot,
-            theme,
-            observer,
-            Some(selected_id.as_str()),
-        );
+        self.render_replay_journal_gui(ui, snapshot, theme, observer, Some(selected_id.as_str()));
     }
 
     fn render_replay_journal_gui(
@@ -4237,9 +4250,7 @@ impl AutomataGui {
     ) {
         let runs: Vec<GuiReplayRun> = gui_replay_runs(snapshot)
             .into_iter()
-            .filter(|run| {
-                terminal_filter.is_none_or(|terminal| run.terminal_id == terminal)
-            })
+            .filter(|run| terminal_filter.is_none_or(|terminal| run.terminal_id == terminal))
             .collect();
         if runs.is_empty() {
             return;
@@ -4297,11 +4308,7 @@ impl AutomataGui {
         let _ = theme;
     }
 
-    fn render_context_workspace(
-        ui: &mut egui::Ui,
-        snapshot: &Value,
-        theme: &automata_ui::Theme,
-    ) {
+    fn render_context_workspace(ui: &mut egui::Ui, snapshot: &Value, theme: &automata_ui::Theme) {
         Self::render_workspace_heading(
             ui,
             theme,
@@ -4312,10 +4319,7 @@ impl AutomataGui {
             ui.label("No context captured yet.");
             return;
         };
-        let percent = context
-            .get("percent")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
+        let percent = context.get("percent").and_then(Value::as_u64).unwrap_or(0);
         let used = context.get("used").and_then(Value::as_u64).unwrap_or(0);
         let window = context.get("window").and_then(Value::as_u64).unwrap_or(0);
         egui::ScrollArea::vertical().show(ui, |ui| {
@@ -4496,10 +4500,8 @@ impl AutomataGui {
                                     .monospace()
                                     .color(tokens::colour(theme, "accent")),
                             );
-                            let precedence = item
-                                .get("precedence")
-                                .and_then(Value::as_u64)
-                                .unwrap_or(0);
+                            let precedence =
+                                item.get("precedence").and_then(Value::as_u64).unwrap_or(0);
                             let tokens = item.get("tokens").and_then(Value::as_u64).unwrap_or(0);
                             ui.label(
                                 RichText::new(format!(
@@ -4530,18 +4532,16 @@ impl AutomataGui {
                             .or_else(|| item.get("text"))
                             .and_then(Value::as_str)
                             .unwrap_or("");
-                        ui.add(egui::Label::new(RichText::new(preview).monospace().size(11.5)).wrap());
+                        ui.add(
+                            egui::Label::new(RichText::new(preview).monospace().size(11.5)).wrap(),
+                        );
                     });
                 ui.add_space(6.0);
             }
         });
     }
 
-    fn render_symbols_workspace(
-        ui: &mut egui::Ui,
-        snapshot: &Value,
-        theme: &automata_ui::Theme,
-    ) {
+    fn render_symbols_workspace(ui: &mut egui::Ui, snapshot: &Value, theme: &automata_ui::Theme) {
         Self::render_workspace_heading(
             ui,
             theme,
@@ -4595,11 +4595,7 @@ impl AutomataGui {
         });
     }
 
-    fn render_subagents_workspace(
-        ui: &mut egui::Ui,
-        snapshot: &Value,
-        theme: &automata_ui::Theme,
-    ) {
+    fn render_subagents_workspace(ui: &mut egui::Ui, snapshot: &Value, theme: &automata_ui::Theme) {
         Self::render_workspace_heading(
             ui,
             theme,
@@ -4765,9 +4761,7 @@ impl AutomataGui {
                             for line in added.iter().filter_map(Value::as_str) {
                                 ui.add(
                                     egui::Label::new(
-                                        RichText::new(format!("+ {line}"))
-                                            .monospace()
-                                            .color(add),
+                                        RichText::new(format!("+ {line}")).monospace().color(add),
                                     )
                                     .wrap(),
                                 );
@@ -4807,7 +4801,12 @@ impl AutomataGui {
             .inner_margin(8.0)
             .show(ui, |ui| {
                 egui::Grid::new(("gui-show-table", block_id))
-                    .num_columns(headers.len().max(rows.iter().map(Vec::len).max().unwrap_or(1)).max(1))
+                    .num_columns(
+                        headers
+                            .len()
+                            .max(rows.iter().map(Vec::len).max().unwrap_or(1))
+                            .max(1),
+                    )
                     .striped(true)
                     .spacing([14.0, 4.0])
                     .show(ui, |ui| {
@@ -4898,11 +4897,11 @@ impl AutomataGui {
                         if dir && !label.ends_with('/') {
                             label.push('/');
                         }
-                        ui.label(
-                            RichText::new(label)
-                                .monospace()
-                                .color(if dir { accent } else { status_colour }),
-                        );
+                        ui.label(RichText::new(label).monospace().color(if dir {
+                            accent
+                        } else {
+                            status_colour
+                        }));
                         if !status.is_empty() {
                             ui.label(
                                 RichText::new(status)
@@ -4912,7 +4911,12 @@ impl AutomataGui {
                             );
                         }
                         if let Some(added) = node.get("added").and_then(Value::as_u64) {
-                            ui.label(RichText::new(format!("+{added}")).monospace().small().color(add));
+                            ui.label(
+                                RichText::new(format!("+{added}"))
+                                    .monospace()
+                                    .small()
+                                    .color(add),
+                            );
                         }
                         if let Some(removed) = node.get("removed").and_then(Value::as_u64) {
                             ui.label(
@@ -4927,11 +4931,7 @@ impl AutomataGui {
             });
     }
 
-    fn render_show_json_gui(
-        ui: &mut egui::Ui,
-        value: &Value,
-        theme: &automata_ui::Theme,
-    ) {
+    fn render_show_json_gui(ui: &mut egui::Ui, value: &Value, theme: &automata_ui::Theme) {
         let accent = tokens::colour(theme, "accent");
         let text_colour = tokens::colour(theme, "text");
         let pretty = serde_json::to_string_pretty(value).unwrap_or_default();
@@ -4947,23 +4947,27 @@ impl AutomataGui {
                             ui.label(RichText::new(": ").monospace().size(12.0));
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new(rest).monospace().size(12.0).color(text_colour),
+                                    RichText::new(rest)
+                                        .monospace()
+                                        .size(12.0)
+                                        .color(text_colour),
                                 )
                                 .wrap(),
                             );
                         });
                     } else {
-                        ui.label(RichText::new(line).monospace().size(12.0).color(text_colour));
+                        ui.label(
+                            RichText::new(line)
+                                .monospace()
+                                .size(12.0)
+                                .color(text_colour),
+                        );
                     }
                 }
             });
     }
 
-    fn render_show_block(
-        ui: &mut egui::Ui,
-        block: &Value,
-        theme: &automata_ui::Theme,
-    ) {
+    fn render_show_block(ui: &mut egui::Ui, block: &Value, theme: &automata_ui::Theme) {
         let kind = {
             let kind = text(block, "show_kind");
             if kind.is_empty() { "plain" } else { kind }
@@ -4999,8 +5003,14 @@ impl AutomataGui {
                 let mut rems = 0usize;
                 if let Some(hunks) = value.get("hunks").and_then(Value::as_array) {
                     for hunk in hunks {
-                        adds += hunk.get("added").and_then(Value::as_array).map_or(0, Vec::len);
-                        rems += hunk.get("removed").and_then(Value::as_array).map_or(0, Vec::len);
+                        adds += hunk
+                            .get("added")
+                            .and_then(Value::as_array)
+                            .map_or(0, Vec::len);
+                        rems += hunk
+                            .get("removed")
+                            .and_then(Value::as_array)
+                            .map_or(0, Vec::len);
                     }
                 }
                 format!("{path} | +{adds} -{rems}")
@@ -5037,10 +5047,7 @@ impl AutomataGui {
                     .and_then(Value::as_array)
                     .map_or(0, Vec::len)
             ),
-            "json" => format!(
-                "{} keys",
-                value.as_object().map_or(0, serde_json::Map::len)
-            ),
+            "json" => format!("{} keys", value.as_object().map_or(0, serde_json::Map::len)),
             "log" => format!(
                 "{} lines",
                 value
@@ -5048,7 +5055,10 @@ impl AutomataGui {
                     .and_then(Value::as_array)
                     .map_or_else(|| fallback.lines().count(), Vec::len)
             ),
-            "code" => format!("{} lines", value.as_str().unwrap_or(fallback).lines().count()),
+            "code" => format!(
+                "{} lines",
+                value.as_str().unwrap_or(fallback).lines().count()
+            ),
             _ => String::new(),
         };
         if !to_user {
@@ -5135,9 +5145,7 @@ impl AutomataGui {
                                     .map(str::to_owned)
                                     .collect()
                             })
-                            .unwrap_or_else(|| {
-                                fallback.lines().map(str::to_owned).collect()
-                            });
+                            .unwrap_or_else(|| fallback.lines().map(str::to_owned).collect());
                         egui::Frame::group(ui.style())
                             .fill(tokens::colour(theme, "bg"))
                             .inner_margin(8.0)
@@ -5537,10 +5545,48 @@ mod tests {
     use super::{
         document_role_colour, gui_attachment_preview, gui_base64_decode, gui_base64_encode,
         gui_block_matches, gui_draft_attachment_ids, gui_remove_attachment_mention,
-        plugin_security_labels, terminal_view_lines, text, tokens,
+        gui_style_choices, gui_style_theme, plugin_security_labels, terminal_view_lines, text,
+        tokens,
     };
     use eframe::egui::{Color32, Visuals};
     use serde_json::json;
+
+    #[test]
+    fn style_choices_merge_builtins_with_plugin_catalog() {
+        let snapshot = json!({
+            "plugin_control": {
+                "styles": [
+                    {"name": "atrium", "label": "Atrium"},
+                    {"name": "custom-soft", "label": "Custom Soft"}
+                ]
+            }
+        });
+        let choices = gui_style_choices(&snapshot);
+        for name in [
+            "loom",
+            "folio",
+            "signal",
+            "atrium",
+            "foundry",
+            "nocturne",
+            "custom-soft",
+        ] {
+            assert!(
+                choices.iter().any(|(item, _)| item == name),
+                "missing style {name}: {choices:?}"
+            );
+        }
+        assert_eq!(
+            choices
+                .iter()
+                .find(|(item, _)| item == "custom-soft")
+                .map(|(_, label)| label.as_str()),
+            Some("Custom Soft")
+        );
+        assert_eq!(gui_style_theme("atrium"), Some("catppuccin-latte"));
+        assert_eq!(gui_style_theme("foundry"), Some("ember"));
+        assert_eq!(gui_style_theme("nocturne"), Some("rose-pine"));
+    }
 
     #[test]
     fn status_labels_cover_every_ui_state() {

@@ -682,7 +682,7 @@ dependencies = [
 name = "automata-gui"
 version = "0.1.0"
 dependencies = [
- "automata-ui 0.1.0 (git+https://github.com/Automata-Harness/automata-base.git?rev=833f51a9934354d6f2b0733953ef5088543d384d)",
+ "automata-ui 0.1.0 (git+https://github.com/Automata-Harness/automata-base.git?rev=063597a6e84252713fdad50df6888a319eb92dd0)",
  "automata-web",
  "eframe",
  "egui",
@@ -1059,7 +1059,7 @@ dependencies = [
 [[package]]
 name = "automata-ui"
 version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=833f51a9934354d6f2b0733953ef5088543d384d#833f51a9934354d6f2b0733953ef5088543d384d"
+source = "git+https://github.com/Automata-Harness/automata-base.git?rev=063597a6e84252713fdad50df6888a319eb92dd0#063597a6e84252713fdad50df6888a319eb92dd0"
 dependencies = [
  "pulldown-cmark",
  "serde",

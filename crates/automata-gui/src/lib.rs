@@ -1449,7 +1449,7 @@ impl AutomataGui {
                                     if name.is_empty() {
                                         continue;
                                     }
-                                    ui.label(RichText::new(name.clone()).strong());
+                                    ui.label(RichText::new(name).strong());
                                     ui.label(
                                         RichText::new(text(package, "description")).small().weak(),
                                     );

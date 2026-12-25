@@ -22,7 +22,7 @@ eframe = { version = "0.38.1", default-features = false, features = [
   "x11",
 ] }
 egui = "0.38.1"
-automata-ui = { git = "https://github.com/Automata-Harness/automata-base.git", rev = "063597a6e84252713fdad50df6888a319eb92dd0" }
+automata-ui = { git = "https://github.com/Automata-Harness/automata-base.git", rev = "da2b358bf97ee069544bd2ed2464e63ac33edf78" }
 
 [dev-dependencies]
 egui_kittest = { version = "0.38.1", default-features = false }

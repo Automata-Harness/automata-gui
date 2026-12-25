@@ -69,9 +69,10 @@
     clippy::useless_let_if_seq
 )]
 
+pub mod tokens;
+
 use std::time::{Duration, Instant};
 
-use automata_ui::ThemeCatalog;
 use automata_ui::custom_pane::{CustomPaneSpec, PanePrimitive, PaneRender, parse_custom_pane};
 use automata_ui::document::{
     ActionId, DocumentError, Intrinsic, ResolvedDocument, ResolvedItem, ResolvedNode, Scalar,
@@ -488,45 +489,11 @@ impl AutomataGui {
     }
 
     fn apply_theme(&self, ctx: &egui::Context) {
-        let theme_name = self
+        let theme = self
             .snapshot
             .as_ref()
-            .and_then(|snapshot| snapshot.get("theme"))
-            .and_then(Value::as_str)
-            .unwrap_or("ayu-dark");
-        let catalog = ThemeCatalog::bundled();
-        let theme = catalog
-            .get(theme_name)
-            .unwrap_or_else(|_| catalog.get("ayu-dark").expect("default theme"));
-        let colour = |role: &str| -> Color32 {
-            let value = theme
-                .tokens
-                .role(role)
-                .unwrap_or("#bfbdb6")
-                .trim_start_matches('#');
-            let byte =
-                |index: usize| u8::from_str_radix(&value[index..index + 2], 16).unwrap_or(255);
-            Color32::from_rgb(byte(0), byte(2), byte(4))
-        };
-        let mut visuals = if theme.dark {
-            egui::Visuals::dark()
-        } else {
-            egui::Visuals::light()
-        };
-        visuals.panel_fill = colour("bg");
-        visuals.window_fill = colour("surface-raised");
-        visuals.extreme_bg_color = colour("surface");
-        visuals.faint_bg_color = colour("surface");
-        visuals.override_text_color = Some(colour("text"));
-        visuals.widgets.inactive.bg_fill = colour("surface");
-        visuals.widgets.inactive.weak_bg_fill = colour("surface");
-        visuals.widgets.hovered.bg_fill = colour("selection");
-        visuals.widgets.active.bg_fill = colour("selection");
-        visuals.selection.bg_fill = colour("selection");
-        visuals.hyperlink_color = colour("link");
-        visuals.warn_fg_color = colour("warning");
-        visuals.error_fg_color = colour("danger");
-        ctx.set_visuals(visuals);
+            .map_or_else(tokens::default_theme, tokens::theme_from_snapshot);
+        ctx.set_visuals(tokens::visuals(&theme));
     }
 }
 
@@ -753,17 +720,6 @@ fn plugin_security_labels(snapshot: &serde_json::Value) -> Vec<String> {
         lines.push(line);
     }
     lines
-}
-
-fn status_label(status: &str) -> (&'static str, Color32) {
-    match status {
-        "streaming" => ("Streaming", Color32::from_rgb(230, 180, 80)),
-        "permission" => ("Permission", Color32::from_rgb(255, 180, 84)),
-        "idle" => ("Idle", Color32::from_rgb(98, 106, 115)),
-        "stopped" => ("Stopped", Color32::from_rgb(217, 87, 87)),
-        "error" => ("Error", Color32::from_rgb(217, 87, 87)),
-        _ => ("Complete", Color32::from_rgb(127, 217, 98)),
-    }
 }
 
 fn render_custom_pane_gui(
@@ -1285,10 +1241,11 @@ impl AutomataGui {
             .get("paused")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        let (mut label, mut colour) = status_label(status);
+        let theme = tokens::theme_from_snapshot(&snapshot);
+        let (mut label, mut colour) = tokens::status_label(&theme, status);
         if paused {
             label = "Paused";
-            colour = Color32::from_rgb(230, 180, 80);
+            colour = tokens::colour(&theme, "accent");
         }
 
         egui::Panel::top("topbar").exact_size(48.0).show(ui, |ui| {
@@ -3482,13 +3439,14 @@ mod tests {
     use super::{
         document_role_colour, gui_attachment_preview, gui_base64_decode, gui_base64_encode,
         gui_block_matches, gui_draft_attachment_ids, gui_remove_attachment_mention,
-        plugin_security_labels, status_label, terminal_view_lines, text,
+        plugin_security_labels, terminal_view_lines, text, tokens,
     };
     use eframe::egui::{Color32, Visuals};
     use serde_json::json;
 
     #[test]
     fn status_labels_cover_every_ui_state() {
+        let theme = tokens::default_theme();
         for (state, expected) in [
             ("streaming", "Streaming"),
             ("permission", "Permission"),
@@ -3497,7 +3455,7 @@ mod tests {
             ("error", "Error"),
             ("complete", "Complete"),
         ] {
-            assert_eq!(status_label(state).0, expected);
+            assert_eq!(tokens::status_label(&theme, state).0, expected);
         }
     }
 

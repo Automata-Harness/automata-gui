@@ -666,6 +666,12 @@ impl AutomataGui {
 
 impl AutomataGui {
     fn render_block(&mut self, ui: &mut egui::Ui, block: &Value) {
+        if text(block, "type") == "permission"
+            && text(block, "action") != "operator.ask"
+            && text(block, "state") != "pending"
+        {
+            return;
+        }
         match text(block, "type") {
             "user" => {
                 egui::Frame::group(ui.style()).show(ui, |ui| {
@@ -894,11 +900,7 @@ impl AutomataGui {
                     });
                 } else {
                     egui::Frame::group(ui.style()).show(ui, |ui| {
-                        let heading = match state.as_str() {
-                            "approved" => "Permission approved",
-                            "denied" => "Permission denied",
-                            _ => "Permission pending",
-                        };
+                        let heading = "Permission pending";
                         ui.label(RichText::new(heading).strong());
                         ui.heading(ask);
                         ui.label(format!("action: {}   resource: {}", action, text(block, "resource")));

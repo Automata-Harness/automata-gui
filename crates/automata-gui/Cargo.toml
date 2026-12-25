@@ -26,7 +26,7 @@ automata-ui = { git = "https://github.com/Automata-Harness/automata-base.git", r
 
 [dev-dependencies]
 egui_kittest = { version = "0.38.1", default-features = false }
-automata-web = { git = "https://github.com/Automata-Harness/automata-daemon.git", rev = "72a473c3a0ebe94ed359c27ff42159ffd24e30ca" }
+automata-web = { git = "https://github.com/Automata-Harness/automata-daemon.git", rev = "01add81a291f83f90e82e3ebbfcb350674eefc10" }
 
 [lints]
 workspace = true

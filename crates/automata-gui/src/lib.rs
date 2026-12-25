@@ -1039,6 +1039,62 @@ fn gui_event_fallback(event: &Value) -> String {
     }
 }
 
+fn gui_terminal_tools_executed(terminal: &Value) -> Vec<String> {
+    let mut tools: Vec<String> = Vec::new();
+    if let Some(items) = terminal.get("tools_executed").and_then(Value::as_array) {
+        for item in items {
+            if let Some(name) = item.as_str() {
+                let name = gui_sanitize_text(name.trim(), 96);
+                if !name.is_empty() && !tools.contains(&name) && tools.len() < 32 {
+                    tools.push(name);
+                }
+            }
+        }
+    }
+    for event in terminal
+        .get("events")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if matches!(
+            event.get("kind").and_then(Value::as_str),
+            Some("tool_called" | "tool_executed")
+        ) && let Some(name) = event
+            .get("payload")
+            .and_then(|payload| payload.get("tool"))
+            .and_then(Value::as_str)
+        {
+            let name = gui_sanitize_text(name.trim(), 96);
+            if !name.is_empty() && !tools.contains(&name) && tools.len() < 32 {
+                tools.push(name);
+            }
+        }
+    }
+    tools
+}
+
+fn gui_terminal_tools_line(terminal: &Value) -> String {
+    let tools = gui_terminal_tools_executed(terminal);
+    if tools.is_empty() {
+        return String::from("  REPL-Tools: none");
+    }
+    let shown = tools
+        .iter()
+        .take(16)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if tools.len() > 16 {
+        format!(
+            "  REPL-Tools: {shown} (+{} more)",
+            tools.len().saturating_sub(16)
+        )
+    } else {
+        format!("  REPL-Tools: {shown}")
+    }
+}
+
 fn gui_terminal_switcher_line(snapshot: &Value) -> Option<String> {
     let terminals = gui_terminal_list(snapshot);
     if terminals.is_empty() {
@@ -1106,6 +1162,7 @@ pub fn terminal_transcript_lines(snapshot: &Value, selected: Option<&str>) -> Ve
             header.push_str(" · READ-ONLY");
         }
         lines.push(header);
+        lines.push(gui_terminal_tools_line(terminal));
         if let Some(events) = terminal.get("events").and_then(Value::as_array) {
             let start = if events.len() > MAX_GUI_TERMINAL_EVENTS {
                 let cutoff = events.len() - MAX_GUI_TERMINAL_EVENTS;
@@ -4130,6 +4187,7 @@ line two
             "terminals": [{
                 "id": "main", "purpose": "primary python", "state": "running",
                 "read_only": true, "unread": 1,
+                "tools_executed": ["automata.terminal.run", "automata.fs.edit"],
                 "events": [
                     {"kind": "run_started", "payload": {"run_id": "main-run-1", "text": "print('x')"}},
                     {"kind": "output_delta", "payload": {"text": "\u{1b}[31mx\u{1b}[0m"}},
@@ -4142,6 +4200,10 @@ line two
         assert!(lines.contains("OBSERVER"), "{lines}");
         assert!(
             lines.contains("[main] primary python · running · 1 unread · READ-ONLY"),
+            "{lines}"
+        );
+        assert!(
+            lines.contains("REPL-Tools: automata.terminal.run, automata.fs.edit"),
             "{lines}"
         );
         assert!(lines.contains("diff note.py"), "{lines}");
@@ -4173,6 +4235,7 @@ line two
                 {
                     "id": "main", "purpose": "primary python", "state": "idle",
                     "read_only": false, "unread": 2,
+                    "tools_executed": ["automata.terminal.run", "automata.fs.edit"],
                     "events": [
                         {"seq": 1, "cursor": "c0:1", "run_id": "main-run-1", "kind": "run_started", "payload": {"run_id": "main-run-1", "text": "print('a')", "state": "ok", "cell_index": 0, "generation": "gen-a"}},
                         {"seq": 2, "cursor": "c0:2", "run_id": "main-run-1", "kind": "output_delta", "payload": {"text": "a\n", "generation": "gen-a"}},
@@ -4195,6 +4258,7 @@ line two
         for needle in [
             "TERMINALS",
             "[main] primary python · idle · 2 unread",
+            "REPL-Tools: automata.terminal.run, automata.fs.edit",
             "REPLAY & JOURNAL",
             "main-run-1 · main · ok · generation gen-a, snapshot-rev-4, gen-b (changed generation components)",
             "live re-execution can diverge",

@@ -1297,6 +1297,7 @@ impl AutomataGui {
                             ("graph", "Graph"),
                             ("plugins", "Plugins"),
                             ("registry", "Registry"),
+                            ("memory", "Memory"),
                             ("automations", "Automations"),
                             ("notifications", "Notifications"),
                         ] {
@@ -1475,6 +1476,70 @@ impl AutomataGui {
                                 .or_else(|| data.get("state_error").and_then(Value::as_str))
                             {
                                 ui.label(RichText::new(error).small().weak());
+                            }
+                        }
+                        "memory" => {
+                            let data = snapshot.get("memory").cloned().unwrap_or(Value::Null);
+                            let enabled = data
+                                .pointer("/policy/enabled")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
+                            ui.label(
+                                RichText::new(format!(
+                                    "Persistent memory: {}",
+                                    if enabled { "enabled" } else { "disabled" }
+                                ))
+                                .strong(),
+                            );
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .button(if enabled { "Disable" } else { "Enable" })
+                                    .clicked()
+                                {
+                                    self.act(json!({
+                                        "type": "memory_configure",
+                                        "enabled": !enabled,
+                                    }));
+                                }
+                                if ui.button("Clear workspace").clicked() {
+                                    self.act(json!({
+                                        "type": "memory_clear",
+                                        "scope": "workspace",
+                                    }));
+                                }
+                                if ui.button("Rebuild search").clicked() {
+                                    self.act(json!({"type": "session_search_rebuild"}));
+                                }
+                            });
+                            if let Some(entries) = data
+                                .pointer("/store/entries")
+                                .and_then(Value::as_object)
+                            {
+                                ui.label(
+                                    RichText::new(format!("{} stored entries", entries.len()))
+                                        .small()
+                                        .weak(),
+                                );
+                                for (id, entry) in entries {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{id} | {}",
+                                            text(entry, "scope")
+                                        ))
+                                        .small(),
+                                    );
+                                }
+                            }
+                            if let Some(search) = snapshot.get("session_search") {
+                                let documents = search
+                                    .get("documents")
+                                    .and_then(Value::as_u64)
+                                    .unwrap_or(0);
+                                ui.label(
+                                    RichText::new(format!("Search index: {documents} documents"))
+                                        .small()
+                                        .weak(),
+                                );
                             }
                         }
                         "automations" => {

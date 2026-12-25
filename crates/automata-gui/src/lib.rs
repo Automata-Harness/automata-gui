@@ -108,6 +108,8 @@ pub struct AutomataGui {
     goal_evidence: String,
     graph_filter: String,
     search_query: String,
+    session_search_query: String,
+    session_search_retention_days: String,
     attach_path: String,
     attachments: Vec<Value>,
     attachment_preview: Option<String>,
@@ -154,6 +156,8 @@ impl AutomataGui {
             goal_evidence: String::new(),
             graph_filter: String::new(),
             search_query: String::new(),
+            session_search_query: String::new(),
+            session_search_retention_days: String::new(),
             attach_path: String::new(),
             attachments: Vec::new(),
             attachment_preview: None,
@@ -1540,6 +1544,62 @@ impl AutomataGui {
                                         .small()
                                         .weak(),
                                 );
+                            }
+                            ui.separator();
+                            ui.label(RichText::new("Search past sessions").small().weak());
+                            ui.horizontal(|ui| {
+                                let response = ui.add(
+                                    egui::TextEdit::singleline(&mut self.session_search_query)
+                                        .hint_text("query"),
+                                );
+                                let enter = response.lost_focus()
+                                    && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                                if ui.button("Search").clicked() || enter {
+                                    let query = self.session_search_query.trim().to_owned();
+                                    if !query.is_empty() {
+                                        let mut action = json!({
+                                            "type": "session_search",
+                                            "query": query,
+                                        });
+                                        if let Ok(days) =
+                                            self.session_search_retention_days.trim().parse::<u64>()
+                                        {
+                                            action["retention_days"] = json!(days);
+                                        }
+                                        self.act(action);
+                                    }
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("Retention days").small().weak());
+                                ui.add(
+                                    egui::TextEdit::singleline(
+                                        &mut self.session_search_retention_days,
+                                    )
+                                    .desired_width(50.0)
+                                    .hint_text("none"),
+                                );
+                            });
+                            if let Some(hits) = snapshot
+                                .get("session_search_hits")
+                                .and_then(Value::as_array)
+                            {
+                                ui.label(
+                                    RichText::new(format!("{} search hits", hits.len()))
+                                        .small()
+                                        .weak(),
+                                );
+                                for hit in hits {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{} [{}] {}",
+                                            text(hit, "source_link"),
+                                            text(hit, "kind"),
+                                            text(hit, "snippet")
+                                        ))
+                                        .small(),
+                                    );
+                                }
                             }
                         }
                         "automations" => {

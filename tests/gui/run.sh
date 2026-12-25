@@ -68,3 +68,49 @@ xvfb-run -a -s "-screen 0 1440x900x24" bash -c '
   test -s '"$ROOT"'/tests/gui/artifacts/gui-showcase.png
   echo "gui-window=$WIN screenshots=$(ls '"$ROOT"'/tests/gui/artifacts/gui-*.png | wc -l)"
 '
+PORT2="$(node -e "const net=require('net');const s=net.createServer();s.listen(0,'127.0.0.1',()=>{console.log(s.address().port);s.close()})")"
+xvfb-run -a -s "-screen 0 1440x900x24" bash -c '
+  set -euo pipefail
+  "$AUTOMATA_WEB" --port '"$PORT2"' --step-ms 30 >/tmp/automata-gui-backend-matrix.log 2>&1 &
+  SERVER=$!
+  GUI=""
+  cleanup() { kill "$SERVER" 2>/dev/null || true; if [ -n "$GUI" ]; then kill "$GUI" 2>/dev/null || true; fi; }
+  trap cleanup EXIT
+  curl --retry 30 --retry-connrefused --retry-delay 0 -sf http://127.0.0.1:'"$PORT2"'/api/health >/dev/null
+  curl -sf -X POST -H "Content-Type: application/json" -H "X-Automata-UI: 1" -d "{\"type\":\"reset\",\"scenario\":\"terminal\"}" http://127.0.0.1:'"$PORT2"'/api/action >/dev/null
+  start_gui() {
+    env -u WAYLAND_DISPLAY -u NO_COLOR WINIT_UNIX_BACKEND=x11 "$@" "'"$TARGET"'/debug/automata-gui" --backend http://127.0.0.1:'"$PORT2"' >/tmp/automata-gui-matrix.log 2>&1 &
+    GUI=$!
+    WIN="$(timeout 15 xdotool search --sync --onlyvisible --name "^Automata$" | head -1)"
+    test -n "$WIN"
+  }
+  stop_gui() {
+    kill "$GUI" 2>/dev/null || true
+    wait "$GUI" 2>/dev/null || true
+    GUI=""
+  }
+  start_gui AUTOMATA_GUI_THEME=ayu-dark
+  import -window "$WIN" "'"$ROOT"'/tests/gui/artifacts/gui-terminal-owner.png"
+  xdotool windowsize "$WIN" 1024 700
+  import -window "$WIN" "'"$ROOT"'/tests/gui/artifacts/gui-1024x700.png"
+  xdotool windowsize "$WIN" 800 600
+  import -window "$WIN" "'"$ROOT"'/tests/gui/artifacts/gui-800x600.png"
+  xdotool windowsize "$WIN" 1280 800
+  stop_gui
+  start_gui AUTOMATA_GUI_THEME=ayu-light
+  import -window "$WIN" "'"$ROOT"'/tests/gui/artifacts/gui-theme-ayu-light.png"
+  stop_gui
+  start_gui AUTOMATA_GUI_THEME=ayu-light AUTOMATA_REDUCED_MOTION=1 AUTOMATA_GUI_OBSERVER=1
+  import -window "$WIN" "'"$ROOT"'/tests/gui/artifacts/gui-observer-reduced-motion.png"
+  stop_gui
+  start_gui WINIT_X11_SCALE_FACTOR=1.5 AUTOMATA_GUI_THEME=ayu-dark
+  import -window "$WIN" "'"$ROOT"'/tests/gui/artifacts/gui-dpi-1.5.png"
+  stop_gui
+  test -s '"$ROOT"'/tests/gui/artifacts/gui-terminal-owner.png
+  test -s '"$ROOT"'/tests/gui/artifacts/gui-1024x700.png
+  test -s '"$ROOT"'/tests/gui/artifacts/gui-800x600.png
+  test -s '"$ROOT"'/tests/gui/artifacts/gui-theme-ayu-light.png
+  test -s '"$ROOT"'/tests/gui/artifacts/gui-observer-reduced-motion.png
+  test -s '"$ROOT"'/tests/gui/artifacts/gui-dpi-1.5.png
+  echo "gui-matrix screenshots=$(ls '"$ROOT"'/tests/gui/artifacts/gui-*.png | wc -l)"
+'

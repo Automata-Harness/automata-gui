@@ -9,18 +9,24 @@ use automata_ui::{Theme, ThemeCatalog};
 use eframe::egui::{self, Color32, Stroke};
 use serde_json::Value;
 
-/// Resolve the snapshot theme, falling back to the bundled Ayu Dark default.
+/// Resolve one bundled theme by name, falling back to the Ayu Dark default.
 #[must_use]
-pub fn theme_from_snapshot(snapshot: &Value) -> Theme {
+pub fn theme_from_name(name: &str) -> Theme {
     let catalog = ThemeCatalog::bundled();
-    let name = snapshot
-        .get("theme")
-        .and_then(Value::as_str)
-        .unwrap_or("ayu-dark");
     catalog
         .get(name)
         .or_else(|_| catalog.get(catalog.default_name()))
         .map_or_else(|_| default_theme(), Clone::clone)
+}
+
+/// Resolve the snapshot theme, falling back to the bundled Ayu Dark default.
+#[must_use]
+pub fn theme_from_snapshot(snapshot: &Value) -> Theme {
+    let name = snapshot
+        .get("theme")
+        .and_then(Value::as_str)
+        .unwrap_or("ayu-dark");
+    theme_from_name(name)
 }
 
 /// Bundled default theme (Ayu Dark).

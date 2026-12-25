@@ -117,13 +117,127 @@ pub struct AutomataGui {
     attachments_open: bool,
     retry_action: Option<Value>,
     terminal_selected: Option<String>,
+    workspace_view: String,
     replay_review: Option<(String, String)>,
     reduced_motion: bool,
     poll_backend: bool,
     document_read_only: bool,
 }
 
+fn gui_style_name(snapshot: &Value) -> &str {
+    snapshot
+        .get("style")
+        .and_then(Value::as_str)
+        .unwrap_or("loom")
+}
+
+fn gui_style_choices(snapshot: &Value) -> Vec<(String, String)> {
+    let mut choices = vec![
+        (String::from("loom"), String::from("Loom")),
+        (String::from("folio"), String::from("Folio")),
+        (String::from("signal"), String::from("Signal")),
+        (String::from("atrium"), String::from("Atrium")),
+        (String::from("foundry"), String::from("Foundry")),
+        (String::from("nocturne"), String::from("Nocturne")),
+    ];
+    if let Some(styles) = snapshot
+        .get("plugin_control")
+        .and_then(|control| control.get("styles"))
+        .and_then(Value::as_array)
+    {
+        for style in styles {
+            let Some(name) = style.get("name").and_then(Value::as_str) else {
+                continue;
+            };
+            let label = style
+                .get("label")
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+                .unwrap_or(name);
+            if let Some(existing) = choices.iter_mut().find(|(item, _)| item == name) {
+                existing.1 = label.to_owned();
+            } else {
+                choices.push((name.to_owned(), label.to_owned()));
+            }
+        }
+    }
+    choices
+}
+
+fn gui_style_theme(name: &str) -> Option<&'static str> {
+    match name {
+        "atrium" => Some("catppuccin-latte"),
+        "foundry" => Some("ember"),
+        "nocturne" => Some("rose-pine"),
+        _ => None,
+    }
+}
+
+fn initial_workspace_view() -> String {
+    match std::env::var("AUTOMATA_GUI_VIEW")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .as_deref()
+    {
+        Some("terminals") => String::from("terminals"),
+        Some("context") => String::from("context"),
+        Some("instructions") => String::from("instructions"),
+        Some("symbols") => String::from("symbols"),
+        Some("subagents") => String::from("subagents"),
+        Some("debug") => String::from("debug"),
+        _ => String::from("conversation"),
+    }
+}
+
+fn initial_terminal_selection() -> Option<String> {
+    std::env::var("AUTOMATA_GUI_TERMINAL")
+        .ok()
+        .filter(|value| !value.is_empty())
+}
+
+fn gui_preferences_path() -> Option<std::path::PathBuf> {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".config")))?;
+    Some(base.join("automata").join("gui").join("preferences.toml"))
+}
+
+fn load_style_preference() -> Option<String> {
+    let text = std::fs::read_to_string(gui_preferences_path()?).ok()?;
+    for line in text.lines() {
+        if let Some((key, value)) = line.split_once('=')
+            && key.trim() == "style"
+        {
+            let style = value.trim().trim_matches('"').to_owned();
+            if !style.is_empty() {
+                return Some(style);
+            }
+        }
+    }
+    None
+}
+
+fn save_style_preference(style: &str) {
+    let Some(path) = gui_preferences_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(path, format!("style = \"{style}\"\n"));
+}
+
 fn apply_gui_env_overrides(snapshot: &mut Value) {
+    if let Some(style) = std::env::var("AUTOMATA_GUI_STYLE")
+        .ok()
+        .filter(|value| !value.is_empty())
+    {
+        if let Some(theme) = gui_style_theme(&style) {
+            snapshot["theme"] = json!(theme);
+        }
+        snapshot["style"] = json!(style);
+    }
     if let Some(theme) = std::env::var("AUTOMATA_GUI_THEME")
         .ok()
         .filter(|value| !value.is_empty())
@@ -149,7 +263,28 @@ impl AutomataGui {
     #[must_use]
     pub fn new(client: BackendClient) -> Self {
         let mut snapshot = client.state().ok();
+        let env_style = std::env::var("AUTOMATA_GUI_STYLE")
+            .ok()
+            .filter(|value| !value.is_empty());
         if let Some(snapshot) = snapshot.as_mut() {
+            if env_style.is_none()
+                && let Some(saved) = load_style_preference()
+                && gui_style_choices(snapshot)
+                    .iter()
+                    .any(|(name, _)| name == &saved)
+                && snapshot.get("style").and_then(Value::as_str) != Some(saved.as_str())
+            {
+                if let Ok(value) = client.action(&json!({"type": "set_style", "style": saved}))
+                    && value.get("epoch").is_some()
+                {
+                    *snapshot = value;
+                } else {
+                    snapshot["style"] = json!(saved);
+                    if let Some(theme) = gui_style_theme(&saved) {
+                        snapshot["theme"] = json!(theme);
+                    }
+                }
+            }
             apply_gui_env_overrides(snapshot);
         }
         let reduced_motion =
@@ -187,7 +322,8 @@ impl AutomataGui {
             attachment_preview: None,
             attachments_open: false,
             retry_action: None,
-            terminal_selected: None,
+            terminal_selected: initial_terminal_selection(),
+            workspace_view: initial_workspace_view(),
             replay_review: None,
             reduced_motion,
             poll_backend: true,
@@ -210,7 +346,8 @@ impl AutomataGui {
 
     fn refresh(&mut self) {
         match self.client.state() {
-            Ok(snapshot) => {
+            Ok(mut snapshot) => {
+                apply_gui_env_overrides(&mut snapshot);
                 self.snapshot = Some(snapshot);
                 self.error = None;
                 self.notice = None;
@@ -260,11 +397,17 @@ impl AutomataGui {
                     }
                 }
                 "apply_style" => {
+                    if let Some(name) = effect.get("style").and_then(Value::as_str) {
+                        save_style_preference(name);
+                    }
                     if let (Some(name), Some(snapshot)) = (
                         effect.get("style").and_then(Value::as_str),
                         self.snapshot.as_mut(),
                     ) {
                         snapshot["style"] = json!(name);
+                        if let Some(theme) = gui_style_theme(name) {
+                            snapshot["theme"] = json!(theme);
+                        }
                     }
                 }
                 "apply_theme" => {
@@ -521,13 +664,65 @@ impl AutomataGui {
     }
 
     fn apply_theme(&self, ctx: &egui::Context) {
-        let theme = self
-            .snapshot
-            .as_ref()
-            .map_or_else(tokens::default_theme, tokens::theme_from_snapshot);
-        ctx.set_visuals(tokens::visuals(&theme));
+        let style_name = self.snapshot.as_ref().map_or("loom", gui_style_name);
+        let theme = gui_style_theme(style_name).map_or_else(
+            || {
+                self.snapshot
+                    .as_ref()
+                    .map_or_else(tokens::default_theme, tokens::theme_from_snapshot)
+            },
+            tokens::theme_from_name,
+        );
+        let mode = if theme.dark {
+            egui::Theme::Dark
+        } else {
+            egui::Theme::Light
+        };
+        ctx.set_theme(mode);
+        ctx.set_visuals_of(mode, tokens::visuals(&theme));
         let animation = if self.reduced_motion { 0.0 } else { 0.1 };
-        ctx.all_styles_mut(|style| style.animation_time = animation);
+        ctx.all_styles_mut(|style| {
+            style.animation_time = animation;
+            match style_name {
+                "atrium" => {
+                    style.spacing.item_spacing = egui::vec2(10.0, 10.0);
+                    style.spacing.button_padding = egui::vec2(10.0, 5.0);
+                    let radius = egui::CornerRadius::same(10);
+                    style.visuals.window_corner_radius = radius;
+                    style.visuals.menu_corner_radius = radius;
+                    style.visuals.widgets.noninteractive.corner_radius = radius;
+                    style.visuals.widgets.inactive.corner_radius = radius;
+                    style.visuals.widgets.hovered.corner_radius = radius;
+                    style.visuals.widgets.active.corner_radius = radius;
+                    style.visuals.widgets.open.corner_radius = radius;
+                }
+                "foundry" => {
+                    style.spacing.item_spacing = egui::vec2(5.0, 5.0);
+                    style.spacing.button_padding = egui::vec2(6.0, 2.0);
+                    let radius = egui::CornerRadius::same(2);
+                    style.visuals.window_corner_radius = radius;
+                    style.visuals.menu_corner_radius = radius;
+                    style.visuals.widgets.noninteractive.corner_radius = radius;
+                    style.visuals.widgets.inactive.corner_radius = radius;
+                    style.visuals.widgets.hovered.corner_radius = radius;
+                    style.visuals.widgets.active.corner_radius = radius;
+                    style.visuals.widgets.open.corner_radius = radius;
+                }
+                "nocturne" => {
+                    style.spacing.item_spacing = egui::vec2(12.0, 10.0);
+                    style.spacing.button_padding = egui::vec2(10.0, 5.0);
+                    let radius = egui::CornerRadius::same(14);
+                    style.visuals.window_corner_radius = radius;
+                    style.visuals.menu_corner_radius = radius;
+                    style.visuals.widgets.noninteractive.corner_radius = radius;
+                    style.visuals.widgets.inactive.corner_radius = radius;
+                    style.visuals.widgets.hovered.corner_radius = radius;
+                    style.visuals.widgets.active.corner_radius = radius;
+                    style.visuals.widgets.open.corner_radius = radius;
+                }
+                _ => {}
+            }
+        });
     }
 }
 
@@ -925,6 +1120,14 @@ fn document_palette(ui: &egui::Ui) -> DocumentPalette {
     }
 }
 
+fn show_cell_text(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Null => String::from("-"),
+        other => other.to_string(),
+    }
+}
+
 fn gui_sanitize_text(input: &str, max_chars: usize) -> String {
     let mut out = String::with_capacity(input.len());
     let mut chars = input.chars().peekable();
@@ -986,6 +1189,15 @@ fn gui_terminal_list(snapshot: &Value) -> Vec<Value> {
         })
         .cloned()
         .unwrap_or_default()
+}
+
+fn gui_ordered_terminals(snapshot: &Value) -> Vec<Value> {
+    let mut terminals = gui_terminal_list(snapshot);
+    terminals.sort_by_key(|terminal| {
+        let id = terminal.get("id").and_then(Value::as_str).unwrap_or("main");
+        (id != "main", id.to_owned())
+    });
+    terminals
 }
 
 fn gui_event_fallback(event: &Value) -> String {
@@ -1678,13 +1890,24 @@ impl AutomataGui {
             label = "Paused";
             colour = tokens::colour(&theme, "accent");
         }
+        let style_name = gui_style_name(&snapshot);
+        let show_sidebar = self.sidebar_open && style_name != "nocturne";
+        let show_inspector =
+            self.inspector_open && style_name != "nocturne" && style_name != "atrium";
+        let topbar_h = match style_name {
+            "atrium" => 52.0,
+            "foundry" => 40.0,
+            "nocturne" => 56.0,
+            _ => 48.0,
+        };
 
-        egui::Panel::top("topbar").exact_size(48.0).show(ui, |ui| {
+        egui::Panel::top("topbar").exact_size(topbar_h).show(ui, |ui| {
             ui.horizontal_centered(|ui| {
-                if ui
-                    .button("Sessions")
-                    .on_hover_text("Toggle sessions")
-                    .clicked()
+                if show_sidebar
+                    && ui
+                        .button("Sessions")
+                        .on_hover_text("Toggle sessions")
+                        .clicked()
                 {
                     self.sidebar_open = !self.sidebar_open;
                 }
@@ -1692,7 +1915,7 @@ impl AutomataGui {
                 ui.separator();
                 ui.label(RichText::new(title).strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Inspector").clicked() {
+                    if show_inspector && ui.button("Inspector").clicked() {
                         self.inspector_open = !self.inspector_open;
                     }
                     if ui.button("?").clicked() {
@@ -1707,20 +1930,20 @@ impl AutomataGui {
                         .and_then(Value::as_str)
                         .unwrap_or("loom");
                     let mut current = style.to_owned();
+                    let choices = gui_style_choices(&snapshot);
+                    let current_label = choices
+                        .iter()
+                        .find(|(value, _)| value == &current)
+                        .map_or_else(|| current.clone(), |(_, label)| label.clone());
                     egui::ComboBox::new("style-picker", "Style")
-                        .selected_text(match current.as_str() {
-                            "folio" => "Folio",
-                            "signal" => "Signal",
-                            _ => "Loom",
-                        })
+                        .selected_text(current_label)
                         .show_ui(ui, |ui| {
-                            for (value, label) in
-                                [("loom", "Loom"), ("folio", "Folio"), ("signal", "Signal")]
-                            {
+                            for (value, label) in choices {
                                 if ui
-                                    .selectable_value(&mut current, value.to_owned(), label)
+                                    .selectable_value(&mut current, value.clone(), label)
                                     .clicked()
                                 {
+                                    save_style_preference(&value);
                                     self.act(
                                         serde_json::json!({"type": "set_style", "style": value}),
                                     );
@@ -1778,9 +2001,14 @@ impl AutomataGui {
             });
         });
 
-        if self.sidebar_open {
+        if show_sidebar {
+            let sidebar_w = match style_name {
+                "atrium" => 252.0,
+                "foundry" => 224.0,
+                _ => 240.0,
+            };
             egui::Panel::left("sessions")
-                .default_size(240.0)
+                .default_size(sidebar_w)
                 .resizable(false)
                 .show(ui, |ui| {
                     ui.heading(RichText::new("automata").monospace());
@@ -1811,6 +2039,30 @@ impl AutomataGui {
                                 self.act(
                                     serde_json::json!({"type": "select_session", "session": id}),
                                 );
+                            }
+                        }
+                    }
+                    let terminals = gui_ordered_terminals(&snapshot);
+                    if !terminals.is_empty() {
+                        ui.separator();
+                        ui.label(RichText::new("TERMINALS").small().weak());
+                        let active_view = self.workspace_view == "terminals";
+                        for terminal in &terminals {
+                            let id = terminal.get("id").and_then(Value::as_str).unwrap_or("main");
+                            let state = terminal
+                                .get("state")
+                                .and_then(Value::as_str)
+                                .unwrap_or("idle");
+                            let unread = terminal.get("unread").and_then(Value::as_u64).unwrap_or(0);
+                            let mut label = format!("{id} | {state}");
+                            if unread > 0 {
+                                label.push_str(&format!(" | {unread}"));
+                            }
+                            let selected =
+                                active_view && self.terminal_selected.as_deref() == Some(id);
+                            if ui.selectable_label(selected, label).clicked() {
+                                self.workspace_view = String::from("terminals");
+                                self.terminal_selected = Some(id.to_owned());
                             }
                         }
                     }
@@ -1885,12 +2137,13 @@ impl AutomataGui {
                 });
         }
 
-        if self.inspector_open {
+        if show_inspector {
+            let inspector_w = if style_name == "foundry" { 316.0 } else { 330.0 };
             egui::Panel::right("inspector")
-                .default_size(330.0)
+                .default_size(inspector_w)
                 .resizable(false)
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         for (id, label) in [
                             ("context", "Context"),
                             ("repl", "REPL"),
@@ -2608,51 +2861,14 @@ impl AutomataGui {
         });
 
         egui::CentralPanel::default().show(ui, |ui| {
-            self.render_document_region(ui, &snapshot);
-            let hidden = snapshot
-                .get("hidden_transcript")
-                .and_then(Value::as_array)
-                .map_or(0, Vec::len);
-            let mut clear_search = false;
-            let mut undo_rewind = false;
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Search transcript");
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.search_query)
-                        .id(egui::Id::unique("gui-search"))
-                        .hint_text("Search transcript...")
-                        .desired_width(240.0),
-                );
-                if ui.button("Clear search").clicked() {
-                    clear_search = true;
+            let active_view = match self.workspace_view.as_str() {
+                "terminals" | "context" | "instructions" | "symbols" | "subagents" | "debug" => {
+                    self.workspace_view.clone()
                 }
-                if !self.search_query.trim().is_empty() {
-                    let query = self.search_query.trim().to_lowercase();
-                    let count =
-                        snapshot
-                            .get("transcript")
-                            .and_then(Value::as_array)
-                            .map_or(0, |blocks| {
-                                blocks
-                                    .iter()
-                                    .filter(|block| gui_block_matches(block, &query))
-                                    .count()
-                            });
-                    ui.label(format!("{count} matches"));
-                }
-                if hidden > 0 {
-                    ui.label(format!("{hidden} hidden by rewind"));
-                    if ui.button("Undo rewind").clicked() {
-                        undo_rewind = true;
-                    }
-                }
-            });
-            if clear_search {
-                self.search_query.clear();
-            }
-            if undo_rewind {
-                self.act(json!({"type": "rewind_undo"}));
-            }
+                _ => String::from("conversation"),
+            };
+            self.render_workspace_tabs(ui, &snapshot, &theme);
+            ui.separator();
             let display_error = self.error.clone().or_else(|| {
                 snapshot
                     .get("error")
@@ -2678,33 +2894,127 @@ impl AutomataGui {
             if let Some(notice) = self.notice.clone() {
                 ui.label(RichText::new(notice).strong());
             }
+            if active_view != "conversation" {
+                match active_view.as_str() {
+                    "terminals" => {
+                        egui::ScrollArea::vertical().show(ui, |ui| {
+                            self.render_terminals_workspace(ui, &snapshot, &theme, observer);
+                        });
+                    }
+                    "context" => {
+                        Self::render_context_workspace(ui, &snapshot, &theme);
+                    }
+                    "instructions" => {
+                        Self::render_instructions_workspace(ui, &snapshot, &theme);
+                    }
+                    "symbols" => {
+                        Self::render_symbols_workspace(ui, &snapshot, &theme);
+                    }
+                    "subagents" => {
+                        Self::render_subagents_workspace(ui, &snapshot, &theme);
+                    }
+                    "debug" => {
+                        Self::render_debug_workspace(ui, &snapshot);
+                    }
+                    _ => {}
+                }
+                return;
+            }
+            egui::CollapsingHeader::new(
+                RichText::new("Workspace panels").small().weak(),
+            )
+            .default_open(false)
+            .show(ui, |ui| {
+                self.render_document_region(ui, &snapshot);
+            });
+            let hidden = snapshot
+                .get("hidden_transcript")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            let mut clear_search = false;
+            let mut undo_rewind = false;
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Search transcript");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.search_query)
+                        .id(egui::Id::unique("gui-search"))
+                        .hint_text("Search transcript...")
+                        .desired_width(240.0),
+                );
+                if ui.button("Clear search").clicked() {
+                    clear_search = true;
+                }
+                if !self.search_query.trim().is_empty() {
+                    let query = self.search_query.trim().to_lowercase();
+                    let count = snapshot
+                        .get("transcript")
+                        .and_then(Value::as_array)
+                        .map_or(0, |blocks| {
+                            blocks
+                                .iter()
+                                .filter(|block| gui_block_matches(block, &query))
+                                .count()
+                        });
+                    ui.label(format!("{count} matches"));
+                }
+                if hidden > 0 {
+                    ui.label(format!("{hidden} hidden by rewind"));
+                    if ui.button("Undo rewind").clicked() {
+                        undo_rewind = true;
+                    }
+                }
+            });
+            if clear_search {
+                self.search_query.clear();
+            }
+            if undo_rewind {
+                self.act(json!({"type": "rewind_undo"}));
+            }
             let query = self.search_query.trim().to_lowercase();
             let has_terminals = snapshot
                 .get("terminals")
                 .and_then(Value::as_array)
                 .is_some_and(|items| !items.is_empty());
             egui::ScrollArea::vertical()
-                .stick_to_bottom(!has_terminals)
+                .stick_to_bottom(true)
                 .show(ui, |ui| {
                     if has_terminals {
-                        let terminal_observer = gui_observer_active(&snapshot);
-                        if terminal_observer {
-                            ui.label(
-                                RichText::new("OBSERVER · READ-ONLY · no input/run/terminate")
-                                    .color(tokens::colour(&theme, "warning"))
-                                    .strong(),
-                            );
-                        }
-                        ui.label(RichText::new("Terminals").strong());
-                        let terminals = gui_terminal_list(&snapshot);
+                        let terminals = gui_ordered_terminals(&snapshot);
+                        let running = terminals
+                            .iter()
+                            .filter(|terminal| {
+                                terminal.get("state").and_then(Value::as_str) == Some("running")
+                            })
+                            .count();
+                        let unread: u64 = terminals
+                            .iter()
+                            .filter_map(|terminal| terminal.get("unread").and_then(Value::as_u64))
+                            .sum();
+                        let observer_note = if gui_observer_active(&snapshot) {
+                            " | observer read-only"
+                        } else {
+                            ""
+                        };
                         ui.horizontal_wrapped(|ui| {
-                            if ui
-                                .selectable_label(self.terminal_selected.is_none(), "All terminals")
-                                .clicked()
-                            {
-                                self.terminal_selected = None;
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} terminal(s) | {} running | {} unread{}",
+                                    terminals.len(),
+                                    running,
+                                    unread,
+                                    observer_note
+                                ))
+                                .monospace()
+                                .strong()
+                                .color(tokens::colour(&theme, "accent")),
+                            );
+                            if ui.button("Open Terminals").clicked() {
+                                self.workspace_view = String::from("terminals");
                             }
-                            for terminal in &terminals {
+                        });
+                        let ids = terminals
+                            .iter()
+                            .map(|terminal| {
                                 let id = terminal
                                     .get("id")
                                     .and_then(Value::as_str)
@@ -2713,81 +3023,12 @@ impl AutomataGui {
                                     .get("state")
                                     .and_then(Value::as_str)
                                     .unwrap_or("idle");
-                                let unread =
-                                    terminal.get("unread").and_then(Value::as_u64).unwrap_or(0);
-                                let mut label = format!("{id} · {state}");
-                                if unread > 0 {
-                                    label.push_str(&format!(" · {unread} unread"));
-                                }
-                                let selected = self.terminal_selected.as_deref() == Some(id);
-                                if ui.selectable_label(selected, label).clicked() {
-                                    self.terminal_selected = Some(id.to_owned());
-                                }
-                            }
-                        });
-                        let selected_id = self.terminal_selected.as_deref().filter(|id| {
-                            terminals.iter().any(|terminal| {
-                                terminal.get("id").and_then(Value::as_str) == Some(*id)
+                                format!("{id} {state}")
                             })
-                        });
-                        for line in terminal_transcript_lines(&snapshot, selected_id) {
-                            ui.monospace(line);
-                        }
-                        let runs = gui_replay_runs(&snapshot);
-                        if !runs.is_empty() {
-                            ui.add_space(8.0);
-                            ui.label(RichText::new("Replay & journal").strong());
-                            ui.label(
-                                RichText::new(if terminal_observer {
-                                    "Recorded replay exact · fork disabled · live re-execution can diverge"
-                                } else {
-                                    "Recorded replay exact · fork branches session · live re-execution can diverge"
-                                })
-                                .small()
-                                .weak(),
-                            );
-                            for run in &runs {
-                                let key = (run.terminal_id.clone(), run.run_id.clone());
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.monospace(run.head_line().trim());
-                                    let reviewing = self.replay_review.as_ref() == Some(&key);
-                                    let review_label = if reviewing {
-                                        format!("Hide review {}", run.run_id)
-                                    } else {
-                                        format!("Review {}", run.run_id)
-                                    };
-                                    if ui.button(review_label).clicked() {
-                                        if reviewing {
-                                            self.replay_review = None;
-                                        } else {
-                                            self.replay_review = Some(key.clone());
-                                        }
-                                    }
-                                    if !terminal_observer
-                                        && let Some(index) = run.cell_index
-                                        && ui
-                                            .button(format!("Fork from here {}", run.run_id))
-                                            .clicked()
-                                    {
-                                        let preview = format!("Fork session before cell {index}");
-                                        self.request_rewind(index, preview);
-                                    }
-                                });
-                                if self.replay_review.as_ref() == Some(&key) {
-                                    let omitted =
-                                        run.events.len().saturating_sub(MAX_GUI_REPLAY_EVENTS);
-                                    if omitted > 0 {
-                                        ui.monospace(format!(
-                                            "{omitted} earlier event(s) omitted (bounded journal)"
-                                        ));
-                                    }
-                                    for event in &run.events[omitted..] {
-                                        ui.monospace(GuiReplayRun::event_line(event));
-                                    }
-                                }
-                            }
-                        }
-                        ui.add_space(10.0);
+                            .collect::<Vec<_>>()
+                            .join(" | ");
+                        ui.label(RichText::new(ids).small().weak());
+                        ui.add_space(8.0);
                     }
                     if let Some(blocks) = snapshot.get("transcript").and_then(Value::as_array) {
                         let mut shown = 0usize;
@@ -2799,7 +3040,9 @@ impl AutomataGui {
                                 continue;
                             }
                             shown += 1;
-                            ui.push_id(index, |ui| self.render_block(ui, block, index, observer));
+                            ui.push_id(index, |ui| {
+                                self.render_block(ui, block, index, observer, &theme);
+                            });
                             ui.add_space(10.0);
                         }
                         if shown == 0 && !query.is_empty() {
@@ -2831,6 +3074,9 @@ impl AutomataGui {
                         ("style:loom", "Style: Loom", "Ink-blue working notebook"),
                         ("style:folio", "Style: Folio", "Editorial calm"),
                         ("style:signal", "Style: Signal", "High-contrast instrument"),
+                        ("style:atrium", "Style: Atrium", "Daylight studio with pill tabs and open margins"),
+                        ("style:foundry", "Style: Foundry", "Warm graphite workshop with numbered tabs and square edges"),
+                        ("style:nocturne", "Style: Nocturne", "Plum dusk reading room with centered quiet tabs"),
                         ("search", "Search transcript", "Filter transcript messages"),
                         (
                             "goal",
@@ -2884,8 +3130,9 @@ impl AutomataGui {
                                     self.act(serde_json::json!({"type": "new_session"}))
                                 }
                                 "toggle-inspector" => self.inspector_open = !self.inspector_open,
-                                "style:loom" | "style:folio" | "style:signal" => {
-                                    let style = id.strip_prefix("style:").unwrap_or("loom");
+                                other if other.starts_with("style:") => {
+                                    let style = other.strip_prefix("style:").unwrap_or("loom");
+                                    save_style_preference(style);
                                     self.act(
                                         serde_json::json!({"type": "set_style", "style": style}),
                                     );
@@ -3703,7 +3950,1243 @@ impl AutomataGui {
 }
 
 impl AutomataGui {
-    fn render_block(&mut self, ui: &mut egui::Ui, block: &Value, index: usize, observer: bool) {
+    fn render_workspace_tabs(
+        &mut self,
+        ui: &mut egui::Ui,
+        snapshot: &Value,
+        theme: &automata_ui::Theme,
+    ) {
+        const VIEWS: [(&str, &str); 7] = [
+            ("conversation", "Conversation"),
+            ("terminals", "Terminals"),
+            ("context", "Context"),
+            ("instructions", "Instructions"),
+            ("symbols", "Symbols"),
+            ("subagents", "Subagents"),
+            ("debug", "Debug raw"),
+        ];
+        let terminal_count = if snapshot
+            .get("terminals")
+            .and_then(Value::as_array)
+            .is_some_and(|items| !items.is_empty())
+        {
+            snapshot
+                .get("terminals")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len)
+        } else {
+            snapshot
+                .get("repl")
+                .and_then(|repl| repl.get("count"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as usize
+        };
+        let context_percent = snapshot
+            .get("context")
+            .and_then(|context| context.get("percent"))
+            .and_then(Value::as_u64);
+        let counts: [Option<String>; 7] = [
+            None,
+            (terminal_count > 0).then(|| terminal_count.to_string()),
+            context_percent.map(|percent| format!("{percent}%")),
+            snapshot
+                .get("instructions")
+                .and_then(Value::as_array)
+                .filter(|items| !items.is_empty())
+                .map(|items| items.len().to_string()),
+            snapshot
+                .get("symbols")
+                .and_then(Value::as_array)
+                .filter(|items| !items.is_empty())
+                .map(|items| items.len().to_string()),
+            snapshot
+                .get("subagents")
+                .and_then(Value::as_array)
+                .filter(|items| !items.is_empty())
+                .map(|items| items.len().to_string()),
+            None,
+        ];
+        let current = self.workspace_view.clone();
+        let mut chosen: Option<String> = None;
+        ui.horizontal_wrapped(|ui| {
+            for ((id, label), count) in VIEWS.iter().zip(counts.iter()) {
+                let mut text = (*label).to_owned();
+                if let Some(count) = count {
+                    text.push_str(&format!("  {count}"));
+                }
+                let selected = current == *id;
+                let colour = if selected {
+                    tokens::colour(theme, "accent")
+                } else {
+                    tokens::colour(theme, "muted")
+                };
+                if ui
+                    .selectable_label(
+                        selected,
+                        RichText::new(text).strong().size(13.0).color(colour),
+                    )
+                    .clicked()
+                {
+                    chosen = Some((*id).to_owned());
+                }
+            }
+        });
+        if let Some(view) = chosen {
+            self.workspace_view = view;
+        }
+    }
+
+    fn render_workspace_heading(
+        ui: &mut egui::Ui,
+        theme: &automata_ui::Theme,
+        title: &str,
+        subtitle: &str,
+    ) {
+        ui.label(
+            RichText::new(title)
+                .size(20.0)
+                .strong()
+                .color(tokens::colour(theme, "text")),
+        );
+        ui.label(RichText::new(subtitle).small().weak());
+        ui.add_space(6.0);
+    }
+
+    fn render_terminals_workspace(
+        &mut self,
+        ui: &mut egui::Ui,
+        snapshot: &Value,
+        theme: &automata_ui::Theme,
+        observer: bool,
+    ) {
+        ui.horizontal(|ui| {
+            Self::render_workspace_heading(
+                ui,
+                theme,
+                "Terminals",
+                "Each terminal the agent created has its own tab. Select one to inspect its runs, tools and transcript.",
+            );
+            if observer {
+                ui.label(
+                    RichText::new("read-only observer")
+                        .small()
+                        .strong()
+                        .color(tokens::colour(theme, "focus")),
+                );
+            }
+        });
+        let terminals = gui_ordered_terminals(snapshot);
+        if terminals.is_empty() {
+            ui.label("No terminals recorded for this session.");
+            return;
+        }
+        let selected_id = self
+            .terminal_selected
+            .as_deref()
+            .filter(|wanted| {
+                terminals.iter().any(|terminal| {
+                    terminal.get("id").and_then(Value::as_str) == Some(*wanted)
+                })
+            })
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                terminals[0]
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("main")
+                    .to_owned()
+            });
+        self.terminal_selected = Some(selected_id.clone());
+        let mut chosen: Option<String> = None;
+        ui.horizontal_wrapped(|ui| {
+            for terminal in &terminals {
+                let id = terminal.get("id").and_then(Value::as_str).unwrap_or("main");
+                let state = terminal
+                    .get("state")
+                    .and_then(Value::as_str)
+                    .unwrap_or("idle");
+                let unread = terminal.get("unread").and_then(Value::as_u64).unwrap_or(0);
+                let mut label = format!("{id} | {state}");
+                if unread > 0 {
+                    label.push_str(&format!(" | {unread} unread"));
+                }
+                let selected = id == selected_id;
+                if ui
+                    .selectable_label(selected, RichText::new(label).monospace())
+                    .clicked()
+                {
+                    chosen = Some(id.to_owned());
+                }
+            }
+        });
+        if let Some(id) = chosen {
+            self.terminal_selected = Some(id);
+        }
+        let selected_id = self.terminal_selected.clone().unwrap_or(selected_id);
+        let Some(terminal) = terminals.iter().find(|terminal| {
+            terminal.get("id").and_then(Value::as_str) == Some(selected_id.as_str())
+        }) else {
+            return;
+        };
+        let state = terminal
+            .get("state")
+            .and_then(Value::as_str)
+            .unwrap_or("idle");
+        let state_colour = match state {
+            "running" => tokens::colour(theme, "warning"),
+            "exited" => tokens::colour(theme, "success"),
+            "interrupted" | "terminated" => tokens::colour(theme, "danger"),
+            _ => tokens::colour(theme, "muted"),
+        };
+        let purpose = terminal
+            .get("purpose")
+            .and_then(Value::as_str)
+            .unwrap_or("python terminal");
+        let unread = terminal.get("unread").and_then(Value::as_u64).unwrap_or(0);
+        let border = tokens::colour(theme, "border");
+        let surface = tokens::colour(theme, "surface");
+        let accent = tokens::colour(theme, "accent");
+        egui::Frame::group(ui.style())
+            .fill(surface)
+            .stroke(egui::Stroke::new(1.0, border))
+            .inner_margin(12.0)
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(format!("[{selected_id}]"))
+                            .monospace()
+                            .strong()
+                            .color(accent),
+                    );
+                    ui.label(RichText::new(purpose).strong());
+                    ui.label(
+                        RichText::new(format!("[{state}]"))
+                            .monospace()
+                            .small()
+                            .color(state_colour),
+                    );
+                    if unread > 0 {
+                        ui.label(
+                            RichText::new(format!("{unread} unread"))
+                                .small()
+                                .color(tokens::colour(theme, "warning")),
+                        );
+                    }
+                });
+                ui.label(
+                    RichText::new(gui_terminal_tools_line(terminal).trim())
+                        .monospace()
+                        .small()
+                        .weak(),
+                );
+                if observer {
+                    ui.label(
+                        RichText::new("OBSERVER | READ-ONLY | no input/run/terminate")
+                            .small()
+                            .strong()
+                            .color(tokens::colour(theme, "warning")),
+                    );
+                }
+                let mut lines = terminal_transcript_lines(snapshot, Some(&selected_id));
+                if lines
+                    .first()
+                    .is_some_and(|line| line.starts_with("OBSERVER"))
+                {
+                    lines.remove(0);
+                }
+                let header_marker = format!("[{selected_id}]");
+                if lines
+                    .first()
+                    .is_some_and(|line| line.starts_with(&header_marker))
+                {
+                    lines.remove(0);
+                }
+                if lines
+                    .first()
+                    .is_some_and(|line| line.trim_start().starts_with("REPL-Tools:"))
+                {
+                    lines.remove(0);
+                }
+                ui.add_space(4.0);
+                egui::ScrollArea::vertical()
+                    .id_salt(("gui-terminal-pane", selected_id.clone()))
+                    .max_height(360.0)
+                    .show(ui, |ui| {
+                        for line in &lines {
+                            ui.monospace(line);
+                        }
+                    });
+            });
+        self.render_replay_journal_gui(
+            ui,
+            snapshot,
+            theme,
+            observer,
+            Some(selected_id.as_str()),
+        );
+    }
+
+    fn render_replay_journal_gui(
+        &mut self,
+        ui: &mut egui::Ui,
+        snapshot: &Value,
+        theme: &automata_ui::Theme,
+        observer: bool,
+        terminal_filter: Option<&str>,
+    ) {
+        let runs: Vec<GuiReplayRun> = gui_replay_runs(snapshot)
+            .into_iter()
+            .filter(|run| {
+                terminal_filter.is_none_or(|terminal| run.terminal_id == terminal)
+            })
+            .collect();
+        if runs.is_empty() {
+            return;
+        }
+        ui.add_space(10.0);
+        ui.label(RichText::new("Replay & journal").strong());
+        ui.label(
+            RichText::new(if observer {
+                "Recorded replay exact | fork disabled | live re-execution can diverge"
+            } else {
+                "Recorded replay exact | fork branches session | live re-execution can diverge"
+            })
+            .small()
+            .weak(),
+        );
+        for run in &runs {
+            let key = (run.terminal_id.clone(), run.run_id.clone());
+            ui.horizontal_wrapped(|ui| {
+                ui.monospace(run.head_line().trim());
+                let reviewing = self.replay_review.as_ref() == Some(&key);
+                let review_label = if reviewing {
+                    format!("Hide review {}", run.run_id)
+                } else {
+                    format!("Review {}", run.run_id)
+                };
+                if ui.button(review_label).clicked() {
+                    if reviewing {
+                        self.replay_review = None;
+                    } else {
+                        self.replay_review = Some(key.clone());
+                    }
+                }
+                if !observer
+                    && let Some(index) = run.cell_index
+                    && ui
+                        .button(format!("Fork from here {}", run.run_id))
+                        .clicked()
+                {
+                    let preview = format!("Fork session before cell {index}");
+                    self.request_rewind(index, preview);
+                }
+            });
+            if self.replay_review.as_ref() == Some(&key) {
+                let omitted = run.events.len().saturating_sub(MAX_GUI_REPLAY_EVENTS);
+                if omitted > 0 {
+                    ui.monospace(format!(
+                        "{omitted} earlier event(s) omitted (bounded journal)"
+                    ));
+                }
+                for event in &run.events[omitted..] {
+                    ui.monospace(GuiReplayRun::event_line(event));
+                }
+            }
+        }
+        let _ = theme;
+    }
+
+    fn render_context_workspace(
+        ui: &mut egui::Ui,
+        snapshot: &Value,
+        theme: &automata_ui::Theme,
+    ) {
+        Self::render_workspace_heading(
+            ui,
+            theme,
+            "Context",
+            "What the model sees now: budget, retained sections, annotations and captured rounds.",
+        );
+        let Some(context) = snapshot.get("context") else {
+            ui.label("No context captured yet.");
+            return;
+        };
+        let percent = context
+            .get("percent")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let used = context.get("used").and_then(Value::as_u64).unwrap_or(0);
+        let window = context.get("window").and_then(Value::as_u64).unwrap_or(0);
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.add(
+                egui::ProgressBar::new((percent.min(100) as f32) / 100.0)
+                    .text(format!("{percent}% | {used} of {window} tokens")),
+            );
+            if let Some(sections) = context.get("sections").and_then(Value::as_array) {
+                if !sections.is_empty() {
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new("SECTIONS")
+                            .small()
+                            .strong()
+                            .color(tokens::colour(theme, "accent")),
+                    );
+                    egui::Grid::new("gui-context-sections")
+                        .num_columns(2)
+                        .striped(true)
+                        .show(ui, |ui| {
+                            for section in sections {
+                                ui.label(text(section, "label"));
+                                ui.monospace(format!(
+                                    "{} tok",
+                                    section.get("tokens").and_then(Value::as_u64).unwrap_or(0)
+                                ));
+                                ui.end_row();
+                            }
+                        });
+                }
+            }
+            egui::Frame::group(ui.style())
+                .fill(tokens::colour(theme, "surface"))
+                .inner_margin(10.0)
+                .show(ui, |ui| {
+                    ui.label(
+                        RichText::new("ANNOTATIONS KEPT THROUGH COMPACTION")
+                            .small()
+                            .strong()
+                            .color(tokens::colour(theme, "accent")),
+                    );
+                    let annotations = snapshot
+                        .get("repl")
+                        .and_then(|repl| repl.get("annotations"))
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default();
+                    if annotations.is_empty() {
+                        ui.label(RichText::new("No annotations retained.").small().weak());
+                    }
+                    for annotation in annotations {
+                        let state = text(&annotation, "state");
+                        let colour = match state {
+                            "pinned" => tokens::colour(theme, "success"),
+                            "stale" => tokens::colour(theme, "warning"),
+                            _ => tokens::colour(theme, "muted"),
+                        };
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(text(&annotation, "name")).monospace().strong());
+                            ui.label(RichText::new(state).small().color(colour));
+                        });
+                        ui.label(RichText::new(text(&annotation, "summary")).small());
+                    }
+                });
+            ui.add_space(10.0);
+            ui.label(
+                RichText::new("CAPTURED ROUNDS")
+                    .small()
+                    .strong()
+                    .color(tokens::colour(theme, "accent")),
+            );
+            let rounds = context
+                .get("rounds")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            if rounds.is_empty() {
+                ui.label(RichText::new("No context rounds captured yet.").small().weak());
+            }
+            for (index, round) in rounds.iter().enumerate() {
+                let turn = round.get("turn").and_then(Value::as_u64).unwrap_or(0);
+                let number = round.get("round").and_then(Value::as_u64).unwrap_or(0);
+                let prompt = round
+                    .get("prompt_tokens")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let completion = round
+                    .get("completion_tokens")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                egui::CollapsingHeader::new(format!(
+                    "turn {turn} | round {number} | prompt {prompt} tok | completion {completion} tok"
+                ))
+                .id_salt(("gui-context-round", index))
+                .default_open(index == 0)
+                .show(ui, |ui| {
+                    if let Some(messages) = round.get("messages").and_then(Value::as_array) {
+                        for message in messages {
+                            let role = text(message, "role");
+                            let tokens = message
+                                .get("tokens_est")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(0);
+                            let role_colour = match role {
+                                "user" => tokens::colour(theme, "accent"),
+                                "assistant" => tokens::colour(theme, "success"),
+                                _ => tokens::colour(theme, "muted"),
+                            };
+                            egui::Frame::group(ui.style())
+                                .fill(tokens::colour(theme, "bg"))
+                                .inner_margin(8.0)
+                                .show(ui, |ui| {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(
+                                            RichText::new(role.to_uppercase())
+                                                .small()
+                                                .strong()
+                                                .color(role_colour),
+                                        );
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "#{} | ~{tokens} tok",
+                                                message.get("n").and_then(Value::as_u64).unwrap_or(0)
+                                            ))
+                                            .small()
+                                            .weak(),
+                                        );
+                                        let meta = text(message, "meta");
+                                        if !meta.is_empty() {
+                                            ui.label(RichText::new(meta).small().weak());
+                                        }
+                                    });
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(text(message, "text")).size(12.5),
+                                        )
+                                        .wrap(),
+                                    );
+                                });
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    fn render_instructions_workspace(
+        ui: &mut egui::Ui,
+        snapshot: &Value,
+        theme: &automata_ui::Theme,
+    ) {
+        Self::render_workspace_heading(
+            ui,
+            theme,
+            "Instructions",
+            "Prompt fragments injected into this session, in precedence order.",
+        );
+        let items = snapshot
+            .get("instructions")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        if items.is_empty() {
+            ui.label("No instruction fragments recorded for this session.");
+            return;
+        }
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for item in &items {
+                egui::Frame::group(ui.style())
+                    .fill(tokens::colour(theme, "surface"))
+                    .inner_margin(10.0)
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(text(item, "name")).strong());
+                            ui.label(
+                                RichText::new(text(item, "kind"))
+                                    .small()
+                                    .monospace()
+                                    .color(tokens::colour(theme, "accent")),
+                            );
+                            let precedence = item
+                                .get("precedence")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(0);
+                            let tokens = item.get("tokens").and_then(Value::as_u64).unwrap_or(0);
+                            ui.label(
+                                RichText::new(format!(
+                                    "precedence {precedence} | {tokens} tok | {}",
+                                    if item.get("active").and_then(Value::as_bool) == Some(false) {
+                                        "inactive"
+                                    } else {
+                                        "active"
+                                    }
+                                ))
+                                .small()
+                                .weak(),
+                            );
+                        });
+                        ui.label(
+                            RichText::new(format!(
+                                "{} | hash {} | {}",
+                                text(item, "source"),
+                                text(item, "hash"),
+                                text(item, "injected")
+                            ))
+                            .small()
+                            .monospace()
+                            .weak(),
+                        );
+                        let preview = item
+                            .get("preview")
+                            .or_else(|| item.get("text"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        ui.add(egui::Label::new(RichText::new(preview).monospace().size(11.5)).wrap());
+                    });
+                ui.add_space(6.0);
+            }
+        });
+    }
+
+    fn render_symbols_workspace(
+        ui: &mut egui::Ui,
+        snapshot: &Value,
+        theme: &automata_ui::Theme,
+    ) {
+        Self::render_workspace_heading(
+            ui,
+            theme,
+            "Symbols",
+            "Annotated definitions that persist with the session across compaction.",
+        );
+        let items = snapshot
+            .get("symbols")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        if items.is_empty() {
+            ui.label("No annotated symbols yet.");
+            return;
+        }
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for item in &items {
+                egui::Frame::group(ui.style())
+                    .fill(tokens::colour(theme, "surface"))
+                    .inner_margin(10.0)
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new(text(item, "name"))
+                                    .monospace()
+                                    .strong()
+                                    .color(tokens::colour(theme, "accent")),
+                            );
+                            ui.label(RichText::new(text(item, "kind")).small().monospace());
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} | {} tok",
+                                    text(item, "source"),
+                                    item.get("tokens").and_then(Value::as_u64).unwrap_or(0)
+                                ))
+                                .small()
+                                .weak(),
+                            );
+                        });
+                        let signature = text(item, "signature");
+                        if !signature.is_empty() {
+                            ui.label(RichText::new(signature).monospace().small());
+                        }
+                        let note = text(item, "note");
+                        if !note.is_empty() {
+                            ui.label(RichText::new(note).small());
+                        }
+                    });
+                ui.add_space(6.0);
+            }
+        });
+    }
+
+    fn render_subagents_workspace(
+        ui: &mut egui::Ui,
+        snapshot: &Value,
+        theme: &automata_ui::Theme,
+    ) {
+        Self::render_workspace_heading(
+            ui,
+            theme,
+            "Subagents",
+            "Delegated runs with status, model usage, findings and traces.",
+        );
+        let items = snapshot
+            .get("subagents")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            if items.is_empty() {
+                ui.label("No subagent runs in this session.");
+            }
+            for item in &items {
+                let status = text(item, "status");
+                let status_colour = match status {
+                    "running" => tokens::colour(theme, "warning"),
+                    "error" | "failed" => tokens::colour(theme, "danger"),
+                    "complete" | "ok" => tokens::colour(theme, "success"),
+                    _ => tokens::colour(theme, "muted"),
+                };
+                egui::Frame::group(ui.style())
+                    .fill(tokens::colour(theme, "surface"))
+                    .inner_margin(10.0)
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(text(item, "task")).strong());
+                            ui.label(RichText::new(status).small().color(status_colour));
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} | {} | {} tok",
+                                    text(item, "model"),
+                                    text(item, "effort"),
+                                    item.get("tokens").and_then(Value::as_u64).unwrap_or(0)
+                                ))
+                                .small()
+                                .weak(),
+                            );
+                        });
+                        let finding = text(item, "finding");
+                        if !finding.is_empty() {
+                            ui.label(RichText::new(finding).small());
+                        }
+                        if let Some(trace) = item.get("trace").and_then(Value::as_array) {
+                            egui::CollapsingHeader::new("Trace")
+                                .default_open(false)
+                                .show(ui, |ui| {
+                                    for line in trace.iter().filter_map(Value::as_str) {
+                                        ui.monospace(line);
+                                    }
+                                });
+                        }
+                    });
+                ui.add_space(6.0);
+            }
+        });
+    }
+
+    fn render_debug_workspace(ui: &mut egui::Ui, snapshot: &Value) {
+        ui.heading("Debug raw");
+        ui.label(
+            RichText::new("Low-level session snapshot fields for diagnostics; not a task view.")
+                .small()
+                .weak(),
+        );
+        let pretty = serde_json::to_string_pretty(snapshot).unwrap_or_default();
+        let capped = gui_sanitize_text(&pretty, 60_000);
+        egui::ScrollArea::both().show(ui, |ui| {
+            ui.monospace(capped);
+        });
+    }
+
+    fn render_show_markdown_gui(ui: &mut egui::Ui, source: &str, theme: &automata_ui::Theme) {
+        let accent = tokens::colour(theme, "accent");
+        for line in source.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                ui.add_space(4.0);
+                continue;
+            }
+            let cleaned = trimmed.replace("**", "").replace('\u{0060}', "");
+            if let Some(heading) = cleaned.strip_prefix("## ") {
+                ui.label(RichText::new(heading).size(16.0).strong());
+            } else if let Some(heading) = cleaned.strip_prefix("# ") {
+                ui.label(RichText::new(heading).size(18.0).strong());
+            } else if let Some(item) = cleaned.strip_prefix("- ") {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("-").color(accent));
+                    ui.add(egui::Label::new(RichText::new(item).size(13.0)).wrap());
+                });
+            } else {
+                ui.add(egui::Label::new(RichText::new(cleaned).size(13.0)).wrap());
+            }
+        }
+    }
+
+    fn render_show_code_gui(
+        ui: &mut egui::Ui,
+        source: &str,
+        theme: &automata_ui::Theme,
+        accent: bool,
+    ) {
+        let bg = tokens::colour(theme, "bg");
+        let text_colour = if accent {
+            tokens::colour(theme, "accent")
+        } else {
+            tokens::colour(theme, "text")
+        };
+        egui::Frame::group(ui.style())
+            .fill(bg)
+            .inner_margin(8.0)
+            .show(ui, |ui| {
+                if accent {
+                    ui.vertical_centered(|ui| {
+                        for line in source.lines() {
+                            ui.label(RichText::new(line).monospace().color(text_colour));
+                        }
+                    });
+                } else {
+                    for line in source.lines() {
+                        ui.add(
+                            egui::Label::new(RichText::new(line).monospace().color(text_colour))
+                                .wrap(),
+                        );
+                    }
+                }
+            });
+    }
+
+    fn render_show_diff_gui(ui: &mut egui::Ui, value: &Value, theme: &automata_ui::Theme) {
+        let bg = tokens::colour(theme, "bg");
+        let add = tokens::colour(theme, "diff-add");
+        let remove = tokens::colour(theme, "diff-remove");
+        let muted = tokens::colour(theme, "muted");
+        egui::Frame::group(ui.style())
+            .fill(bg)
+            .inner_margin(8.0)
+            .show(ui, |ui| {
+                if let Some(hunks) = value.get("hunks").and_then(Value::as_array) {
+                    for hunk in hunks {
+                        let line_no = hunk.get("line").and_then(Value::as_u64).unwrap_or(0);
+                        ui.label(
+                            RichText::new(format!("@@ {line_no} @@"))
+                                .monospace()
+                                .small()
+                                .color(muted),
+                        );
+                        if let Some(removed) = hunk.get("removed").and_then(Value::as_array) {
+                            for line in removed.iter().filter_map(Value::as_str) {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(format!("- {line}"))
+                                            .monospace()
+                                            .color(remove),
+                                    )
+                                    .wrap(),
+                                );
+                            }
+                        }
+                        if let Some(added) = hunk.get("added").and_then(Value::as_array) {
+                            for line in added.iter().filter_map(Value::as_str) {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(format!("+ {line}"))
+                                            .monospace()
+                                            .color(add),
+                                    )
+                                    .wrap(),
+                                );
+                            }
+                        }
+                    }
+                }
+            });
+    }
+
+    fn render_show_table_gui(
+        ui: &mut egui::Ui,
+        block_id: &str,
+        value: &Value,
+        theme: &automata_ui::Theme,
+    ) {
+        let headers: Vec<String> = value
+            .get("headers")
+            .and_then(Value::as_array)
+            .map(|items| items.iter().map(show_cell_text).collect())
+            .unwrap_or_default();
+        let rows: Vec<Vec<String>> = value
+            .get("rows")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_array)
+                    .map(|cells| cells.iter().map(show_cell_text).collect())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let accent = tokens::colour(theme, "accent");
+        let muted = tokens::colour(theme, "muted");
+        egui::Frame::group(ui.style())
+            .fill(tokens::colour(theme, "bg"))
+            .inner_margin(8.0)
+            .show(ui, |ui| {
+                egui::Grid::new(("gui-show-table", block_id))
+                    .num_columns(headers.len().max(rows.iter().map(Vec::len).max().unwrap_or(1)).max(1))
+                    .striped(true)
+                    .spacing([14.0, 4.0])
+                    .show(ui, |ui| {
+                        if !headers.is_empty() {
+                            for header in &headers {
+                                ui.label(
+                                    RichText::new(header.to_uppercase())
+                                        .monospace()
+                                        .small()
+                                        .strong()
+                                        .color(accent),
+                                );
+                            }
+                            ui.end_row();
+                        }
+                        for row in &rows {
+                            for cell in row {
+                                ui.label(RichText::new(cell).monospace().size(12.0));
+                            }
+                            ui.end_row();
+                        }
+                    });
+                if headers.is_empty() && rows.is_empty() {
+                    ui.label(RichText::new("Empty table").small().color(muted));
+                }
+            });
+    }
+
+    fn render_show_tree_gui(
+        ui: &mut egui::Ui,
+        block_id: &str,
+        value: &Value,
+        theme: &automata_ui::Theme,
+    ) {
+        let nodes = value
+            .get("nodes")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let accent = tokens::colour(theme, "accent");
+        let muted = tokens::colour(theme, "muted");
+        let warning = tokens::colour(theme, "warning");
+        let success = tokens::colour(theme, "success");
+        let danger = tokens::colour(theme, "danger");
+        let add = tokens::colour(theme, "diff-add");
+        let remove = tokens::colour(theme, "diff-remove");
+        egui::Frame::group(ui.style())
+            .fill(tokens::colour(theme, "bg"))
+            .inner_margin(8.0)
+            .show(ui, |ui| {
+                let root = text(value, "root");
+                if !root.is_empty() {
+                    ui.label(RichText::new(root).monospace().strong().color(accent));
+                }
+                for (index, node) in nodes.iter().enumerate() {
+                    let mut depth = 0usize;
+                    let mut current = index;
+                    let mut seen = std::collections::BTreeSet::new();
+                    while seen.insert(current) && depth < 16 {
+                        let parent = nodes
+                            .get(current)
+                            .and_then(|item| item.get("parent"))
+                            .and_then(Value::as_u64)
+                            .and_then(|parent| usize::try_from(parent).ok());
+                        match parent {
+                            Some(parent) if parent < nodes.len() && parent != current => {
+                                depth += 1;
+                                current = parent;
+                            }
+                            _ => break,
+                        }
+                    }
+                    let path = text(node, "path");
+                    let dir = node.get("dir").and_then(Value::as_bool).unwrap_or(false);
+                    let status = text(node, "status");
+                    let status_colour = match status {
+                        "M" | "modified" => warning,
+                        "A" | "added" | "??" => success,
+                        "D" | "deleted" => danger,
+                        _ if dir => accent,
+                        _ => tokens::colour(theme, "text"),
+                    };
+                    let _ = block_id;
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add_space((depth as f32) * 14.0);
+                        ui.label(RichText::new("\u{251c}\u{2500}").monospace().color(muted));
+                        let mut label = path.to_owned();
+                        if dir && !label.ends_with('/') {
+                            label.push('/');
+                        }
+                        ui.label(
+                            RichText::new(label)
+                                .monospace()
+                                .color(if dir { accent } else { status_colour }),
+                        );
+                        if !status.is_empty() {
+                            ui.label(
+                                RichText::new(status)
+                                    .monospace()
+                                    .small()
+                                    .color(status_colour),
+                            );
+                        }
+                        if let Some(added) = node.get("added").and_then(Value::as_u64) {
+                            ui.label(RichText::new(format!("+{added}")).monospace().small().color(add));
+                        }
+                        if let Some(removed) = node.get("removed").and_then(Value::as_u64) {
+                            ui.label(
+                                RichText::new(format!("-{removed}"))
+                                    .monospace()
+                                    .small()
+                                    .color(remove),
+                            );
+                        }
+                    });
+                }
+            });
+    }
+
+    fn render_show_json_gui(
+        ui: &mut egui::Ui,
+        value: &Value,
+        theme: &automata_ui::Theme,
+    ) {
+        let accent = tokens::colour(theme, "accent");
+        let text_colour = tokens::colour(theme, "text");
+        let pretty = serde_json::to_string_pretty(value).unwrap_or_default();
+        egui::Frame::group(ui.style())
+            .fill(tokens::colour(theme, "bg"))
+            .inner_margin(8.0)
+            .show(ui, |ui| {
+                for line in pretty.lines() {
+                    if let Some((key, rest)) = line.split_once(": ") {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            ui.label(RichText::new(key).monospace().size(12.0).color(accent));
+                            ui.label(RichText::new(": ").monospace().size(12.0));
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(rest).monospace().size(12.0).color(text_colour),
+                                )
+                                .wrap(),
+                            );
+                        });
+                    } else {
+                        ui.label(RichText::new(line).monospace().size(12.0).color(text_colour));
+                    }
+                }
+            });
+    }
+
+    fn render_show_block(
+        ui: &mut egui::Ui,
+        block: &Value,
+        theme: &automata_ui::Theme,
+    ) {
+        let kind = {
+            let kind = text(block, "show_kind");
+            if kind.is_empty() { "plain" } else { kind }
+        };
+        let targets: Vec<&str> = block
+            .get("targets")
+            .and_then(Value::as_array)
+            .map(|items| items.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        let to_user = targets.is_empty() || targets.iter().any(|target| *target == "user");
+        let to_context = targets.iter().any(|target| *target == "context");
+        let value = block.get("value").unwrap_or(&Value::Null);
+        let fallback = text(block, "fallback");
+        let label = block
+            .get("context")
+            .and_then(|context| context.get("label"))
+            .and_then(Value::as_str)
+            .unwrap_or("show");
+        let keep = block
+            .get("context")
+            .and_then(|context| context.get("keep"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let accent = tokens::colour(theme, "accent");
+        let muted = tokens::colour(theme, "muted");
+        let border = tokens::colour(theme, "border");
+        let surface = tokens::colour(theme, "surface");
+        let block_id = text(block, "id");
+        let detail = match kind {
+            "diff" => {
+                let path = value.get("path").and_then(Value::as_str).unwrap_or("");
+                let mut adds = 0usize;
+                let mut rems = 0usize;
+                if let Some(hunks) = value.get("hunks").and_then(Value::as_array) {
+                    for hunk in hunks {
+                        adds += hunk.get("added").and_then(Value::as_array).map_or(0, Vec::len);
+                        rems += hunk.get("removed").and_then(Value::as_array).map_or(0, Vec::len);
+                    }
+                }
+                format!("{path} | +{adds} -{rems}")
+            }
+            "table" => {
+                let cols = value
+                    .get("headers")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len)
+                    .max(
+                        value
+                            .get("rows")
+                            .and_then(Value::as_array)
+                            .map(|rows| {
+                                rows.iter()
+                                    .filter_map(Value::as_array)
+                                    .map(Vec::len)
+                                    .max()
+                                    .unwrap_or(0)
+                            })
+                            .unwrap_or(0),
+                    );
+                let rows = value
+                    .get("rows")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                format!("{cols} cols | {rows} rows")
+            }
+            "tree" => format!(
+                "{} | {} nodes",
+                text(value, "root"),
+                value
+                    .get("nodes")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len)
+            ),
+            "json" => format!(
+                "{} keys",
+                value.as_object().map_or(0, serde_json::Map::len)
+            ),
+            "log" => format!(
+                "{} lines",
+                value
+                    .get("lines")
+                    .and_then(Value::as_array)
+                    .map_or_else(|| fallback.lines().count(), Vec::len)
+            ),
+            "code" => format!("{} lines", value.as_str().unwrap_or(fallback).lines().count()),
+            _ => String::new(),
+        };
+        if !to_user {
+            if to_context {
+                egui::CollapsingHeader::new(format!(
+                    "context [{label}] | {kind} | {} chars{}",
+                    fallback.chars().count(),
+                    if keep { " | keep" } else { "" }
+                ))
+                .default_open(false)
+                .show(ui, |ui| {
+                    ui.monospace(fallback);
+                });
+            }
+            return;
+        }
+        egui::Frame::group(ui.style())
+            .fill(surface)
+            .stroke(egui::Stroke::new(1.0, border))
+            .inner_margin(12.0)
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new("SHOW")
+                            .monospace()
+                            .small()
+                            .strong()
+                            .color(accent),
+                    );
+                    ui.label(
+                        RichText::new(kind)
+                            .monospace()
+                            .small()
+                            .background_color(tokens::colour(theme, "bg"))
+                            .color(tokens::colour(theme, "text")),
+                    );
+                    if !detail.is_empty() {
+                        ui.label(RichText::new(detail).monospace().small().color(muted));
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        for target in &targets {
+                            let colour = if *target == "context" { accent } else { muted };
+                            ui.label(RichText::new(format!("to {target}")).small().color(colour));
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+                match kind {
+                    "markdown" => {
+                        Self::render_show_markdown_gui(
+                            ui,
+                            value.as_str().unwrap_or(fallback),
+                            theme,
+                        );
+                    }
+                    "code" | "plain" => {
+                        Self::render_show_code_gui(
+                            ui,
+                            value.as_str().unwrap_or(fallback),
+                            theme,
+                            false,
+                        );
+                    }
+                    "latex" => {
+                        Self::render_show_code_gui(
+                            ui,
+                            value.as_str().unwrap_or(fallback),
+                            theme,
+                            true,
+                        );
+                    }
+                    "diff" => Self::render_show_diff_gui(ui, value, theme),
+                    "table" => Self::render_show_table_gui(ui, block_id, value, theme),
+                    "tree" => Self::render_show_tree_gui(ui, block_id, value, theme),
+                    "json" => Self::render_show_json_gui(ui, value, theme),
+                    "log" => {
+                        let lines: Vec<String> = value
+                            .get("lines")
+                            .and_then(Value::as_array)
+                            .map(|items| {
+                                items
+                                    .iter()
+                                    .filter_map(Value::as_str)
+                                    .map(str::to_owned)
+                                    .collect()
+                            })
+                            .unwrap_or_else(|| {
+                                fallback.lines().map(str::to_owned).collect()
+                            });
+                        egui::Frame::group(ui.style())
+                            .fill(tokens::colour(theme, "bg"))
+                            .inner_margin(8.0)
+                            .show(ui, |ui| {
+                                for (index, line) in lines.iter().enumerate() {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(format!("{:>3}", index + 1))
+                                                .monospace()
+                                                .small()
+                                                .color(tokens::colour(theme, "faint")),
+                                        );
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(line).monospace().size(12.0),
+                                            )
+                                            .wrap(),
+                                        );
+                                    });
+                                }
+                            });
+                    }
+                    _ => {
+                        Self::render_show_code_gui(ui, fallback, theme, false);
+                    }
+                }
+                if to_context {
+                    ui.add_space(4.0);
+                    egui::CollapsingHeader::new(format!(
+                        "context [{label}] | {kind} | {} chars{}",
+                        fallback.chars().count(),
+                        if keep { " | keep" } else { "" }
+                    ))
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        ui.monospace(fallback);
+                    });
+                }
+            });
+    }
+
+    fn render_block(
+        &mut self,
+        ui: &mut egui::Ui,
+        block: &Value,
+        index: usize,
+        observer: bool,
+        theme: &automata_ui::Theme,
+    ) {
         if text(block, "type") == "permission"
             && text(block, "action") != "operator.ask"
             && text(block, "state") != "pending"
@@ -3986,6 +5469,9 @@ impl AutomataGui {
                         }
                     });
                 }
+            }
+            "show" => {
+                Self::render_show_block(ui, block, theme);
             }
             _ => {
                 ui.label(text(block, "text"));

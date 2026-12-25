@@ -69,12 +69,18 @@
     clippy::useless_let_if_seq
 )]
 
+pub mod tokens;
+
 use std::time::{Duration, Instant};
 
-use automata_ui::ThemeCatalog;
+use automata_ui::custom_pane::{CustomPaneSpec, PanePrimitive, PaneRender, parse_custom_pane};
+use automata_ui::document::{
+    ActionId, DocumentError, Intrinsic, ResolvedDocument, ResolvedItem, ResolvedNode, Scalar,
+    SurfaceFeatures, UiDocument, UiSurface,
+};
 use automata_ui::net::BackendClient;
 use eframe::egui::{self, Color32, RichText};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// Application state.
 pub struct AutomataGui {
@@ -89,17 +95,65 @@ pub struct AutomataGui {
     help_open: bool,
     artifact: Option<Value>,
     error: Option<String>,
+    notice: Option<String>,
     last_poll: Instant,
     last_clicked: Instant,
     frame_count: u64,
     question_answer: String,
+    rename_draft: String,
+    confirm_delete: bool,
+    queue_next_round: bool,
+    rewind_dialog: Option<GuiRewind>,
+    rewind_restore_workspace: bool,
+    goal_objective: String,
+    goal_evidence: String,
+    graph_filter: String,
+    search_query: String,
+    session_search_query: String,
+    session_search_retention_days: String,
+    attach_path: String,
+    attachments: Vec<Value>,
+    attachment_preview: Option<String>,
+    attachments_open: bool,
+    retry_action: Option<Value>,
+    terminal_selected: Option<String>,
+    replay_review: Option<(String, String)>,
+    reduced_motion: bool,
+    poll_backend: bool,
+    document_read_only: bool,
+}
+
+fn apply_gui_env_overrides(snapshot: &mut Value) {
+    if let Some(theme) = std::env::var("AUTOMATA_GUI_THEME")
+        .ok()
+        .filter(|value| !value.is_empty())
+    {
+        snapshot["theme"] = json!(theme);
+    }
+    if std::env::var("AUTOMATA_GUI_OBSERVER").is_ok_and(|value| value == "1") {
+        snapshot["read_only"] = json!(true);
+        snapshot["observer"] = json!(true);
+    }
+}
+
+/// Pending rewrite confirmation captured with the conversation revision.
+#[derive(Clone)]
+struct GuiRewind {
+    index: usize,
+    expected_revision: String,
+    preview: String,
 }
 
 impl AutomataGui {
     /// Build the GUI around a loopback backend.
     #[must_use]
     pub fn new(client: BackendClient) -> Self {
-        let snapshot = client.state().ok();
+        let mut snapshot = client.state().ok();
+        if let Some(snapshot) = snapshot.as_mut() {
+            apply_gui_env_overrides(snapshot);
+        }
+        let reduced_motion =
+            std::env::var("AUTOMATA_REDUCED_MOTION").is_ok_and(|value| value == "1");
         Self {
             client,
             snapshot,
@@ -112,19 +166,45 @@ impl AutomataGui {
             help_open: false,
             artifact: None,
             error: None,
+            notice: None,
             last_poll: Instant::now(),
             last_clicked: Instant::now(),
             frame_count: 0,
             question_answer: String::new(),
+            rename_draft: String::new(),
+            confirm_delete: false,
+            queue_next_round: false,
+            rewind_dialog: None,
+            rewind_restore_workspace: false,
+            goal_objective: String::new(),
+            goal_evidence: String::new(),
+            graph_filter: String::new(),
+            search_query: String::new(),
+            session_search_query: String::new(),
+            session_search_retention_days: String::new(),
+            attach_path: String::new(),
+            attachments: Vec::new(),
+            attachment_preview: None,
+            attachments_open: false,
+            retry_action: None,
+            terminal_selected: None,
+            replay_review: None,
+            reduced_motion,
+            poll_backend: true,
+            document_read_only: false,
         }
     }
 
     /// Build a UI from a snapshot without connecting to a backend (tests).
     #[must_use]
-    pub fn from_snapshot(snapshot: Value) -> Self {
+    pub fn from_snapshot(mut snapshot: Value) -> Self {
+        apply_gui_env_overrides(&mut snapshot);
         let client = BackendClient::parse("http://127.0.0.1:9").expect("loopback URL");
         let mut app = Self::new(client);
         app.snapshot = Some(snapshot);
+        app.error = None;
+        app.retry_action = None;
+        app.poll_backend = false;
         app
     }
 
@@ -133,6 +213,7 @@ impl AutomataGui {
             Ok(snapshot) => {
                 self.snapshot = Some(snapshot);
                 self.error = None;
+                self.notice = None;
             }
             Err(error) => self.error = Some(error.to_string()),
         }
@@ -141,61 +222,471 @@ impl AutomataGui {
     fn act(&mut self, action: Value) {
         match self.client.action(&action) {
             Ok(value) => {
+                let effects = value
+                    .get("plugin_effects")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
                 if value.get("epoch").is_some() {
                     self.snapshot = Some(value);
                     self.error = None;
-                    if action.get("type").and_then(Value::as_str) == Some("submit") {
+                    self.notice = None;
+                    if matches!(
+                        action.get("type").and_then(Value::as_str),
+                        Some("submit" | "plugin_command")
+                    ) {
                         self.draft.clear();
                     }
+                    self.apply_plugin_effects(&effects);
+                    self.retry_action = None;
                 } else if let Some(error) = value.get("error").and_then(Value::as_str) {
                     self.error = Some(error.to_owned());
+                    self.retry_action = Some(action);
+                }
+            }
+            Err(error) => {
+                self.error = Some(error.to_string());
+                self.retry_action = Some(action);
+            }
+        }
+    }
+
+    fn apply_plugin_effects(&mut self, effects: &[Value]) {
+        for effect in effects {
+            match effect.get("type").and_then(Value::as_str).unwrap_or("") {
+                "notify" => {
+                    if let Some(text) = effect.get("text").and_then(Value::as_str) {
+                        self.notice = Some(text.to_owned());
+                    }
+                }
+                "apply_style" => {
+                    if let (Some(name), Some(snapshot)) = (
+                        effect.get("style").and_then(Value::as_str),
+                        self.snapshot.as_mut(),
+                    ) {
+                        snapshot["style"] = json!(name);
+                    }
+                }
+                "apply_theme" => {
+                    if let (Some(name), Some(snapshot)) = (
+                        effect.get("theme").and_then(Value::as_str),
+                        self.snapshot.as_mut(),
+                    ) {
+                        snapshot["theme"] = json!(name);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn submit_draft(&mut self) {
+        let Some(snapshot) = self.snapshot.clone() else {
+            return;
+        };
+        let prompt = self.draft.trim().to_owned();
+        if prompt.is_empty() {
+            return;
+        }
+        let command = snapshot
+            .get("plugin_commands")
+            .and_then(Value::as_array)
+            .and_then(|commands| {
+                commands.iter().find_map(|command| {
+                    let slash_ok = command
+                        .get("contexts")
+                        .and_then(Value::as_array)
+                        .is_some_and(|contexts| {
+                            contexts
+                                .iter()
+                                .any(|context| context.as_str() == Some("slash"))
+                        });
+                    (slash_ok
+                        && command.get("slash").and_then(Value::as_str) == Some(prompt.as_str()))
+                    .then(|| command.get("id").and_then(Value::as_str).map(str::to_owned))
+                    .flatten()
+                })
+            });
+        if let Some(id) = command {
+            self.act(json!({"type": "plugin_command", "id": id}));
+            return;
+        }
+        if let Some(rest) = prompt.strip_prefix("/goal") {
+            let argument = rest.trim();
+            let mut request = match argument {
+                "" | "status" => json!({"type": "goal_action", "action": "get"}),
+                "pause" => json!({"type": "goal_action", "action": "pause"}),
+                "resume" => json!({"type": "goal_action", "action": "resume"}),
+                "clear" => json!({"type": "goal_action", "action": "clear"}),
+                other => {
+                    let mut tokens = None;
+                    let mut turns = None;
+                    let mut words = Vec::new();
+                    let mut index = 0;
+                    let parts: Vec<&str> = other.split_whitespace().collect();
+                    while index < parts.len() {
+                        match parts[index] {
+                            "--tokens" if index + 1 < parts.len() => {
+                                tokens = parts[index + 1].parse::<u64>().ok();
+                                index += 2;
+                            }
+                            "--turns" if index + 1 < parts.len() => {
+                                turns = parts[index + 1].parse::<u32>().ok();
+                                index += 2;
+                            }
+                            word => {
+                                words.push(word);
+                                index += 1;
+                            }
+                        }
+                    }
+                    let objective = words.join(" ");
+                    if objective.is_empty() {
+                        self.error = Some(String::from("a goal objective is required"));
+                        return;
+                    }
+                    let mut request = json!({
+                        "type": "goal_action", "action": "set", "objective": objective
+                    });
+                    if let Some(tokens) = tokens {
+                        request["tokens"] = json!(tokens);
+                    }
+                    if let Some(turns) = turns {
+                        request["turns"] = json!(turns);
+                    }
+                    request
+                }
+            };
+            if !request.get("action").is_some_and(Value::is_string) {
+                request["action"] = json!("get");
+            }
+            self.draft.clear();
+            self.act(request);
+            return;
+        }
+        let mode = if self.queue_next_round {
+            "next_round"
+        } else {
+            "queue"
+        };
+        self.act(json!({"type": "submit", "text": prompt, "mode": mode}));
+    }
+
+    fn request_rewind(&mut self, index: usize, preview: String) {
+        match self.client.action(&json!({"type": "rewind_revision"})) {
+            Ok(value) => {
+                if let Some(revision) = value.get("revision").and_then(Value::as_str) {
+                    self.rewind_dialog = Some(GuiRewind {
+                        index,
+                        expected_revision: revision.to_owned(),
+                        preview,
+                    });
+                    self.rewind_restore_workspace = false;
+                    self.error = None;
+                } else {
+                    self.error = Some(String::from(
+                        "the backend returned no conversation revision for rewind",
+                    ));
                 }
             }
             Err(error) => self.error = Some(error.to_string()),
         }
     }
 
+    fn take_queued(&mut self) {
+        match self.client.action(&json!({"type": "queue_take"})) {
+            Ok(value) => {
+                if value.get("epoch").is_some() {
+                    self.snapshot = Some(value.clone());
+                    self.error = None;
+                }
+                if let Some(text) = value
+                    .get("taken")
+                    .and_then(|taken| taken.get("text"))
+                    .and_then(Value::as_str)
+                {
+                    self.draft = text.to_owned();
+                    self.error = None;
+                } else {
+                    self.error = Some(String::from("no queued prompt to take"));
+                }
+            }
+            Err(error) => self.error = Some(error.to_string()),
+        }
+    }
+
+    fn upload_attachment_path(&mut self) {
+        let raw = self.attach_path.trim().to_owned();
+        if raw.is_empty() {
+            self.error = Some(String::from("an attachment path is required"));
+            return;
+        }
+        let path = std::path::Path::new(&raw);
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("attachment")
+            .to_owned();
+        match std::fs::metadata(path) {
+            Ok(metadata) if metadata.is_file() && metadata.len() <= 25 * 1024 * 1024 => {}
+            Ok(metadata) if metadata.is_file() => {
+                self.error = Some(String::from("attachment exceeds the 25 MiB limit"));
+                return;
+            }
+            Ok(_) => {
+                self.error = Some(String::from("attachment path is not a file"));
+                return;
+            }
+            Err(error) => {
+                self.error = Some(format!("attachment read failed: {error}"));
+                return;
+            }
+        }
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                self.error = Some(format!("attachment read failed: {error}"));
+                return;
+            }
+        };
+        let encoded = gui_base64_encode(&bytes);
+        match self.client.action(&json!({
+            "type": "attachment_put",
+            "name": name,
+            "data": encoded,
+        })) {
+            Ok(value) => {
+                if let Some(error) = value.get("error").and_then(Value::as_str) {
+                    self.error = Some(error.to_owned());
+                    return;
+                }
+                if let Some(attachment) = value.get("attachment").cloned() {
+                    let id = text(&attachment, "id").to_owned();
+                    let stored = text(&attachment, "name").to_owned();
+                    if !id.is_empty() {
+                        if !self.attachments.iter().any(|item| text(item, "id") == id) {
+                            self.attachments.insert(0, attachment);
+                        }
+                        if !self.draft.contains(&format!("@attachment:{id}")) {
+                            if !self.draft.is_empty() && !self.draft.ends_with(' ') {
+                                self.draft.push(' ');
+                            }
+                            self.draft
+                                .push_str(&format!("@attachment:{id} ({stored}) "));
+                        }
+                        self.attach_path.clear();
+                        self.error = None;
+                    }
+                }
+            }
+            Err(error) => self.error = Some(error.to_string()),
+        }
+    }
+
+    fn load_attachments(&mut self) {
+        match self.client.action(&json!({"type": "attachment_list"})) {
+            Ok(value) => {
+                if let Some(items) = value.get("items").and_then(Value::as_array) {
+                    self.attachments = items.clone();
+                }
+                self.attachments_open = true;
+                self.error = None;
+            }
+            Err(error) => self.error = Some(error.to_string()),
+        }
+    }
+
+    fn preview_attachment(&mut self, id: &str) {
+        match self
+            .client
+            .action(&json!({"type": "attachment_get", "id": id}))
+        {
+            Ok(value) => {
+                if let Some(error) = value.get("error").and_then(Value::as_str) {
+                    self.error = Some(error.to_owned());
+                    return;
+                }
+                let name = value
+                    .get("attachment")
+                    .and_then(|attachment| attachment.get("name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or(id);
+                let data = value.get("data").and_then(Value::as_str).unwrap_or("");
+                let decoded = gui_base64_decode(data);
+                self.attachment_preview = Some(gui_attachment_preview(name, &decoded));
+                self.error = None;
+            }
+            Err(error) => self.error = Some(error.to_string()),
+        }
+    }
+
     fn apply_theme(&self, ctx: &egui::Context) {
-        let theme_name = self
+        let theme = self
             .snapshot
             .as_ref()
-            .and_then(|snapshot| snapshot.get("theme"))
-            .and_then(Value::as_str)
-            .unwrap_or("ayu-dark");
-        let catalog = ThemeCatalog::bundled();
-        let theme = catalog
-            .get(theme_name)
-            .unwrap_or_else(|_| catalog.get("ayu-dark").expect("default theme"));
-        let colour = |role: &str| -> Color32 {
-            let value = theme
-                .tokens
-                .role(role)
-                .unwrap_or("#bfbdb6")
-                .trim_start_matches('#');
-            let byte =
-                |index: usize| u8::from_str_radix(&value[index..index + 2], 16).unwrap_or(255);
-            Color32::from_rgb(byte(0), byte(2), byte(4))
-        };
-        let mut visuals = if theme.dark {
-            egui::Visuals::dark()
-        } else {
-            egui::Visuals::light()
-        };
-        visuals.panel_fill = colour("bg");
-        visuals.window_fill = colour("surface-raised");
-        visuals.extreme_bg_color = colour("surface");
-        visuals.faint_bg_color = colour("surface");
-        visuals.override_text_color = Some(colour("text"));
-        visuals.widgets.inactive.bg_fill = colour("surface");
-        visuals.widgets.inactive.weak_bg_fill = colour("surface");
-        visuals.widgets.hovered.bg_fill = colour("selection");
-        visuals.widgets.active.bg_fill = colour("selection");
-        visuals.selection.bg_fill = colour("selection");
-        visuals.hyperlink_color = colour("link");
-        visuals.warn_fg_color = colour("warning");
-        visuals.error_fg_color = colour("danger");
-        ctx.set_visuals(visuals);
+            .map_or_else(tokens::default_theme, tokens::theme_from_snapshot);
+        ctx.set_visuals(tokens::visuals(&theme));
+        let animation = if self.reduced_motion { 0.0 } else { 0.1 };
+        ctx.all_styles_mut(|style| style.animation_time = animation);
     }
+}
+
+fn gui_base64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = chunk.get(1).copied().map_or(0, u32::from);
+        let b2 = chunk.get(2).copied().map_or(0, u32::from);
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+fn gui_base64_decode(input: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut buffer = 0u32;
+    let mut bits = 0u32;
+    for byte in input.bytes() {
+        let value = match byte {
+            b'A'..=b'Z' => u32::from(byte - b'A'),
+            b'a'..=b'z' => u32::from(byte - b'a' + 26),
+            b'0'..=b'9' => u32::from(byte - b'0' + 52),
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            b' ' | b'\n' | b'\r' | b'\t' => continue,
+            _ => return out,
+        };
+        buffer = (buffer << 6) | value;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buffer >> bits) & 0xff) as u8);
+        }
+    }
+    out
+}
+
+fn gui_attachment_preview(name: &str, bytes: &[u8]) -> String {
+    let mut out = format!("{name} ({} bytes)\n", bytes.len());
+    let preview = &bytes[..bytes.len().min(65536)];
+    if let Ok(text) = std::str::from_utf8(preview) {
+        for (index, line) in text.lines().take(200).enumerate() {
+            if index > 0 {
+                out.push('\n');
+            }
+            out.push_str(line);
+        }
+        if text.lines().count() > 200 || bytes.len() > preview.len() {
+            out.push_str("\n... preview truncated");
+        }
+    } else {
+        for (index, chunk) in preview.chunks(16).take(32).enumerate() {
+            if index > 0 {
+                out.push('\n');
+            }
+            for byte in chunk {
+                out.push_str(&format!("{byte:02x} "));
+            }
+        }
+        out.push_str("\n... binary preview");
+    }
+    out
+}
+
+fn gui_draft_attachment_ids(draft: &str) -> Vec<String> {
+    let mut ids = Vec::new();
+    for part in draft.split("@attachment:").skip(1) {
+        let id: String = part
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .collect();
+        if !id.is_empty() && !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    ids
+}
+
+fn gui_remove_attachment_mention(draft: &str, id: &str) -> String {
+    let marker = format!("@attachment:{id}");
+    let Some(start) = draft.find(&marker) else {
+        return draft.to_owned();
+    };
+    let rest = &draft[start + marker.len()..];
+    let end = rest
+        .find(')')
+        .map(|offset| start + marker.len() + offset + 1)
+        .unwrap_or(start + marker.len());
+    let mut next = format!("{}{}", &draft[..start], &draft[end..]);
+    next = next.trim_end().to_owned();
+    if !next.is_empty() {
+        next.push(' ');
+    }
+    next
+}
+
+fn gui_block_matches(block: &Value, query_lower: &str) -> bool {
+    if query_lower.is_empty() {
+        return true;
+    }
+    let mut haystack = String::new();
+    for key in [
+        "text",
+        "title",
+        "summary",
+        "prose",
+        "code",
+        "stdout",
+        "result",
+        "traceback",
+        "ask",
+        "resource",
+        "id",
+    ] {
+        haystack.push_str(text(block, key));
+        haystack.push(' ');
+    }
+    for key in [
+        "annotations",
+        "labels",
+        "options",
+        "questions",
+        "suggestions",
+    ] {
+        if let Some(items) = block.get(key).and_then(Value::as_array) {
+            for item in items {
+                if let Some(value) = item.as_str() {
+                    haystack.push_str(value);
+                    haystack.push(' ');
+                }
+            }
+        }
+    }
+    haystack.to_lowercase().contains(query_lower)
+}
+
+fn gui_block_preview(block: &Value) -> String {
+    for key in ["text", "summary", "prose", "code", "ask", "title"] {
+        let value = text(block, key).trim();
+        if !value.is_empty() {
+            return value.chars().take(140).collect();
+        }
+    }
+    text(block, "id").to_owned()
 }
 
 fn ascii_ui(input: &str) -> String {
@@ -211,15 +702,897 @@ fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
-fn status_label(status: &str) -> (&'static str, Color32) {
-    match status {
-        "streaming" => ("Streaming", Color32::from_rgb(230, 180, 80)),
-        "permission" => ("Permission", Color32::from_rgb(255, 180, 84)),
-        "idle" => ("Idle", Color32::from_rgb(98, 106, 115)),
-        "stopped" => ("Stopped", Color32::from_rgb(217, 87, 87)),
-        "error" => ("Error", Color32::from_rgb(217, 87, 87)),
-        _ => ("Complete", Color32::from_rgb(127, 217, 98)),
+fn plugin_security_labels(snapshot: &serde_json::Value) -> Vec<String> {
+    let Some(plugins) = snapshot
+        .get("plugin_projections")
+        .and_then(|projections| projections.get("plugins"))
+        .and_then(serde_json::Value::as_array)
+    else {
+        return Vec::new();
+    };
+    let mut lines = Vec::new();
+    for plugin in plugins {
+        let name = text(plugin, "name");
+        let trust = plugin
+            .get("trust_label")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("unsigned");
+        let signature = plugin
+            .get("signature")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("unknown");
+        let isolation = plugin
+            .get("isolation")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("unknown");
+        let capabilities = plugin
+            .get("declared_capabilities")
+            .and_then(serde_json::Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .unwrap_or_default();
+        let mut line = format!("{name}: trust {trust} ({signature}) | isolation {isolation}");
+        if !capabilities.is_empty() {
+            line.push_str(&format!(" | capabilities {capabilities}"));
+        }
+        if let Some(warning) = plugin
+            .get("isolation_warning")
+            .and_then(serde_json::Value::as_str)
+            .or_else(|| {
+                plugin
+                    .get("trust_warning")
+                    .and_then(serde_json::Value::as_str)
+            })
+        {
+            line.push_str(&format!(" | warning: {warning}"));
+        }
+        lines.push(line);
     }
+    lines
+}
+
+fn render_custom_pane_gui(
+    ui: &mut egui::Ui,
+    raw: &Value,
+    palette: &DocumentPalette,
+) -> Option<String> {
+    let spec = match parse_custom_pane(raw) {
+        Ok(spec) => spec,
+        Err(error) => {
+            ui.label(
+                RichText::new(format!("Custom pane unavailable: {}", error.code()))
+                    .italics()
+                    .color(palette.muted),
+            );
+            return None;
+        }
+    };
+    if !spec.supports(UiSurface::Gui) {
+        ui.label(
+            RichText::new(spec.fallback_text())
+                .italics()
+                .color(palette.muted),
+        );
+        return None;
+    }
+    ui.push_id(("custom-pane", spec.id.as_str()), |ui| {
+        ui.label(RichText::new(&spec.title).strong().color(palette.accent));
+        match &spec.render {
+            PaneRender::Canvas(canvas) => {
+                egui::Frame::group(ui.style())
+                    .fill(palette.surface)
+                    .stroke(egui::Stroke::new(1.0, palette.border))
+                    .show(ui, |ui| {
+                        for row in &canvas.rows {
+                            ui.label(
+                                RichText::new(row)
+                                    .monospace()
+                                    .color(palette.text)
+                                    .background_color(palette.surface),
+                            );
+                        }
+                    });
+            }
+            PaneRender::Scene(scene) => {
+                let width = f32::from(spec.max_width) * 6.0;
+                let height = f32::from(spec.max_height) * 8.0;
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+                let painter = ui.painter_at(rect);
+                render_custom_scene_painter(&painter, rect, &spec, &scene.primitives, palette);
+                for primitive in &scene.primitives {
+                    if let PanePrimitive::Text { text, .. } = primitive {
+                        ui.label(RichText::new(text).small().color(palette.text));
+                    }
+                }
+            }
+            PaneRender::Html(_) => {
+                ui.label(
+                    RichText::new(spec.fallback_text())
+                        .italics()
+                        .color(palette.muted),
+                );
+            }
+        }
+        let mut triggered = None;
+        if !spec.actions.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                for action in &spec.actions {
+                    if ui
+                        .button(RichText::new(action).small().color(palette.text))
+                        .clicked()
+                    {
+                        triggered = Some(action.clone());
+                    }
+                }
+            });
+        }
+        triggered
+    })
+    .inner
+}
+
+fn render_custom_scene_painter(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    spec: &CustomPaneSpec,
+    primitives: &[PanePrimitive],
+    palette: &DocumentPalette,
+) {
+    let unit_x = rect.width() / f32::from(spec.max_width.max(1));
+    let unit_y = rect.height() / f32::from(spec.max_height.max(1));
+    let point =
+        |x: u16, y: u16| rect.min + egui::vec2(f32::from(x) * unit_x, f32::from(y) * unit_y);
+    for primitive in primitives {
+        match primitive {
+            PanePrimitive::Rect {
+                x,
+                y,
+                width,
+                height,
+            } => {
+                let min = point(*x, *y);
+                let size = egui::vec2(f32::from(*width) * unit_x, f32::from(*height) * unit_y);
+                painter.rect_filled(
+                    egui::Rect::from_min_size(min, size),
+                    0.0,
+                    palette.accent.gamma_multiply(0.18),
+                );
+                painter.rect_stroke(
+                    egui::Rect::from_min_size(min, size),
+                    0.0,
+                    egui::Stroke::new(1.0, palette.border),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            PanePrimitive::Line { x1, y1, x2, y2 } => {
+                painter.line_segment(
+                    [point(*x1, *y1), point(*x2, *y2)],
+                    egui::Stroke::new(1.0, palette.accent),
+                );
+            }
+            PanePrimitive::Text { x, y, text } => {
+                painter.text(
+                    point(*x, *y),
+                    egui::Align2::LEFT_TOP,
+                    text,
+                    egui::FontId::monospace(unit_y.max(8.0)),
+                    palette.text,
+                );
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct DocumentPalette {
+    text: Color32,
+    muted: Color32,
+    accent: Color32,
+    surface: Color32,
+    border: Color32,
+    danger: Color32,
+}
+
+fn document_role_colour(visuals: &egui::Visuals, role: &str) -> Color32 {
+    match role {
+        "text" => visuals
+            .override_text_color
+            .unwrap_or_else(|| visuals.text_color()),
+        "muted" => visuals.widgets.noninteractive.fg_stroke.color,
+        "accent" => visuals.hyperlink_color,
+        "surface" => visuals.faint_bg_color,
+        "border" => visuals.widgets.inactive.bg_stroke.color,
+        "danger" => visuals.error_fg_color,
+        _ => visuals.text_color(),
+    }
+}
+
+fn document_palette(ui: &egui::Ui) -> DocumentPalette {
+    let visuals = ui.visuals();
+    DocumentPalette {
+        text: document_role_colour(visuals, "text"),
+        muted: document_role_colour(visuals, "muted"),
+        accent: document_role_colour(visuals, "accent"),
+        surface: document_role_colour(visuals, "surface"),
+        border: document_role_colour(visuals, "border"),
+        danger: document_role_colour(visuals, "danger"),
+    }
+}
+
+fn gui_sanitize_text(input: &str, max_chars: usize) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\u{1b}' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for next in chars.by_ref() {
+                    if ('@'..='~').contains(&next) {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        if ch == '\n' || ch == '\t' || ch == '\r' {
+            out.push(ch);
+        } else if ch.is_control() {
+            out.push('\u{b7}');
+        } else {
+            out.push(ch);
+        }
+    }
+    if out.chars().count() <= max_chars {
+        out
+    } else {
+        out.chars()
+            .take(max_chars.saturating_sub(14))
+            .collect::<String>()
+            + "… [truncated]"
+    }
+}
+
+const MAX_GUI_TERMINAL_EVENTS: usize = 512;
+const MAX_GUI_REPLAY_EVENTS: usize = 64;
+
+/// Whether a snapshot is a read-only observer projection.
+#[must_use]
+pub fn gui_observer_active(snapshot: &Value) -> bool {
+    snapshot
+        .get("read_only")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || snapshot
+            .get("observer")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+}
+
+fn gui_terminal_list(snapshot: &Value) -> Vec<Value> {
+    snapshot
+        .get("terminals")
+        .and_then(Value::as_array)
+        .or_else(|| {
+            snapshot
+                .get("terminal_snapshot")
+                .and_then(|value| value.get("terminals"))
+                .and_then(Value::as_array)
+        })
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn gui_event_fallback(event: &Value) -> String {
+    let kind = event
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
+    let payload = event.get("payload").cloned().unwrap_or(Value::Null);
+    let text = payload
+        .get("text")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .or_else(|| {
+            payload
+                .get("summary")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .or_else(|| {
+            payload
+                .get("diff")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        });
+    if matches!(
+        kind,
+        "run_started" | "output_delta" | "semantic_cell" | "run_finished" | "terminal_state"
+    ) {
+        if let Some(text) = text {
+            return gui_sanitize_text(&text, 4096);
+        }
+    } else if let Some(text) = text {
+        return format!("[{kind}] {}", gui_sanitize_text(&text, 512));
+    }
+    match kind {
+        "run_finished" => format!(
+            "[run finished: {}]",
+            payload
+                .get("run_state")
+                .and_then(Value::as_str)
+                .unwrap_or("done")
+        ),
+        "terminal_state" => format!(
+            "[terminal {}]",
+            payload
+                .get("state")
+                .and_then(Value::as_str)
+                .unwrap_or("updated")
+        ),
+        other => format!("[{other}] {}", gui_sanitize_text(&payload.to_string(), 512)),
+    }
+}
+
+fn gui_terminal_tools_executed(terminal: &Value) -> Vec<String> {
+    let mut tools: Vec<String> = Vec::new();
+    if let Some(items) = terminal.get("tools_executed").and_then(Value::as_array) {
+        for item in items {
+            if let Some(name) = item.as_str() {
+                let name = gui_sanitize_text(name.trim(), 96);
+                if !name.is_empty() && !tools.contains(&name) && tools.len() < 32 {
+                    tools.push(name);
+                }
+            }
+        }
+    }
+    for event in terminal
+        .get("events")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if matches!(
+            event.get("kind").and_then(Value::as_str),
+            Some("tool_called" | "tool_executed")
+        ) && let Some(name) = event
+            .get("payload")
+            .and_then(|payload| payload.get("tool"))
+            .and_then(Value::as_str)
+        {
+            let name = gui_sanitize_text(name.trim(), 96);
+            if !name.is_empty() && !tools.contains(&name) && tools.len() < 32 {
+                tools.push(name);
+            }
+        }
+    }
+    tools
+}
+
+fn gui_terminal_tools_line(terminal: &Value) -> String {
+    let tools = gui_terminal_tools_executed(terminal);
+    if tools.is_empty() {
+        return String::from("  REPL-Tools: none");
+    }
+    let shown = tools
+        .iter()
+        .take(16)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if tools.len() > 16 {
+        format!(
+            "  REPL-Tools: {shown} (+{} more)",
+            tools.len().saturating_sub(16)
+        )
+    } else {
+        format!("  REPL-Tools: {shown}")
+    }
+}
+
+fn gui_terminal_switcher_line(snapshot: &Value) -> Option<String> {
+    let terminals = gui_terminal_list(snapshot);
+    if terminals.is_empty() {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for (index, terminal) in terminals.iter().enumerate() {
+        let id = terminal.get("id").and_then(Value::as_str).unwrap_or("main");
+        let state = terminal
+            .get("state")
+            .and_then(Value::as_str)
+            .unwrap_or("idle");
+        let unread = terminal.get("unread").and_then(Value::as_u64).unwrap_or(0);
+        let marker = if index == 0 { "▸ " } else { "" };
+        let mut part = format!("{marker}[{id}] {state}");
+        if unread > 0 {
+            part.push_str(&format!(" {unread} unread"));
+        }
+        parts.push(part);
+    }
+    Some(format!("TERMINALS  {}", parts.join("  ·  ")))
+}
+
+/// Deterministic transcript lines for the terminal view, optionally filtered to
+/// one terminal id.
+#[must_use]
+pub fn terminal_transcript_lines(snapshot: &Value, selected: Option<&str>) -> Vec<String> {
+    let terminals = gui_terminal_list(snapshot);
+    if terminals.is_empty() {
+        return Vec::new();
+    }
+    let observer = gui_observer_active(snapshot);
+    let mut lines = Vec::new();
+    if observer {
+        lines.push(String::from(
+            "OBSERVER · READ-ONLY · no input/run/terminate",
+        ));
+    }
+    for terminal in &terminals {
+        let id = terminal.get("id").and_then(Value::as_str).unwrap_or("main");
+        if let Some(selected) = selected
+            && selected != id
+        {
+            continue;
+        }
+        let purpose = terminal
+            .get("purpose")
+            .and_then(Value::as_str)
+            .unwrap_or("python terminal");
+        let state = terminal
+            .get("state")
+            .and_then(Value::as_str)
+            .unwrap_or("idle");
+        let unread = terminal.get("unread").and_then(Value::as_u64).unwrap_or(0);
+        let read_only = observer
+            || terminal
+                .get("read_only")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        let mut header = format!("[{id}] {purpose} · {state}");
+        if unread > 0 {
+            header.push_str(&format!(" · {unread} unread"));
+        }
+        if read_only {
+            header.push_str(" · READ-ONLY");
+        }
+        lines.push(header);
+        lines.push(gui_terminal_tools_line(terminal));
+        if let Some(events) = terminal.get("events").and_then(Value::as_array) {
+            let start = if events.len() > MAX_GUI_TERMINAL_EVENTS {
+                let cutoff = events.len() - MAX_GUI_TERMINAL_EVENTS;
+                events[cutoff..]
+                    .iter()
+                    .position(|event| {
+                        event.get("kind").and_then(Value::as_str) == Some("run_started")
+                    })
+                    .map_or(cutoff, |offset| cutoff + offset)
+            } else {
+                0
+            };
+            if start > 0 {
+                lines.push(format!(
+                    "  {start} earlier event(s) omitted; bounded transcript rendering"
+                ));
+            }
+            for event in &events[start..] {
+                let kind = event
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown");
+                let payload = event.get("payload").cloned().unwrap_or(Value::Null);
+                match kind {
+                    "run_started" => {
+                        let run_id = payload
+                            .get("run_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("run");
+                        lines.push(format!("  ── run {run_id} ──"));
+                        let code = gui_sanitize_text(
+                            payload.get("text").and_then(Value::as_str).unwrap_or(""),
+                            4096,
+                        );
+                        for line in code.lines() {
+                            lines.push(format!("  > {line}"));
+                        }
+                    }
+                    "output_delta" => {
+                        let text = gui_sanitize_text(
+                            payload.get("text").and_then(Value::as_str).unwrap_or(""),
+                            8192,
+                        );
+                        for line in text.lines() {
+                            lines.push(format!("  {line}"));
+                        }
+                    }
+                    "semantic_cell" => {
+                        let cell = payload
+                            .get("cell")
+                            .and_then(Value::as_str)
+                            .unwrap_or("semantic");
+                        match cell {
+                            "diff" => {
+                                let path =
+                                    payload.get("path").and_then(Value::as_str).unwrap_or("");
+                                let summary = payload
+                                    .get("summary")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("diff");
+                                lines.push(format!(
+                                    "  diff {path} · {}",
+                                    gui_sanitize_text(summary, 120)
+                                ));
+                                let diff = gui_sanitize_text(
+                                    payload.get("diff").and_then(Value::as_str).unwrap_or(""),
+                                    8192,
+                                );
+                                for line in diff.lines() {
+                                    lines.push(format!("  {line}"));
+                                }
+                            }
+                            "table" => {
+                                let columns: Vec<String> = payload
+                                    .get("columns")
+                                    .and_then(Value::as_array)
+                                    .map(|items| {
+                                        items
+                                            .iter()
+                                            .take(16)
+                                            .map(|item| gui_sanitize_text(&item.to_string(), 64))
+                                            .collect()
+                                    })
+                                    .unwrap_or_default();
+                                lines.push(format!("  table · {}", columns.join(" │ ")));
+                                if let Some(rows) = payload.get("rows").and_then(Value::as_array) {
+                                    for row in rows.iter().take(32) {
+                                        if let Some(cells) = row.as_array() {
+                                            let text = cells
+                                                .iter()
+                                                .take(16)
+                                                .map(|cell| {
+                                                    gui_sanitize_text(&cell.to_string(), 64)
+                                                })
+                                                .collect::<Vec<_>>()
+                                                .join(" │ ");
+                                            lines.push(format!("  {text}"));
+                                        }
+                                    }
+                                }
+                            }
+                            "markdown" => {
+                                let text = gui_sanitize_text(
+                                    payload.get("text").and_then(Value::as_str).unwrap_or(""),
+                                    4096,
+                                );
+                                for line in text.lines() {
+                                    lines.push(format!("  {line}"));
+                                }
+                            }
+                            _ => {
+                                lines.push(format!(
+                                    "  [{cell}] {}",
+                                    gui_sanitize_text(&payload.to_string(), 512)
+                                ));
+                            }
+                        }
+                    }
+                    "run_finished" => {
+                        let state = payload
+                            .get("run_state")
+                            .and_then(Value::as_str)
+                            .unwrap_or("done");
+                        lines.push(format!("  run finished · {state}"));
+                        if let Some(exception) = payload
+                            .get("exception")
+                            .and_then(Value::as_str)
+                            .filter(|value| !value.is_empty())
+                        {
+                            for line in gui_sanitize_text(exception, 4096).lines() {
+                                lines.push(format!("  {line}"));
+                            }
+                        }
+                    }
+                    _ => {
+                        lines.push(format!("  {}", gui_event_fallback(event)));
+                    }
+                }
+            }
+        }
+        lines.push(String::new());
+    }
+    lines
+}
+
+#[derive(Debug, Clone)]
+struct GuiReplayRun {
+    terminal_id: String,
+    run_id: String,
+    state: String,
+    generations: Vec<String>,
+    cell_index: Option<usize>,
+    events: Vec<Value>,
+}
+
+impl GuiReplayRun {
+    fn changed(&self) -> bool {
+        self.generations.len() > 1
+    }
+
+    fn generation_label(&self) -> String {
+        self.generations.join(", ")
+    }
+
+    fn head_line(&self) -> String {
+        format!(
+            "  {} · {} · {} · generation {}{} · {} events",
+            self.run_id,
+            self.terminal_id,
+            self.state,
+            self.generation_label(),
+            if self.changed() {
+                " (changed generation components)"
+            } else {
+                ""
+            },
+            self.events.len()
+        )
+    }
+
+    fn event_line(event: &Value) -> String {
+        let seq = event.get("seq").and_then(Value::as_u64).unwrap_or(0);
+        let kind = event
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        let cursor = event.get("cursor").and_then(Value::as_str).unwrap_or("c0");
+        let generation = event
+            .get("payload")
+            .and_then(|payload| payload.get("generation"))
+            .and_then(Value::as_str)
+            .unwrap_or("snapshot");
+        format!(
+            "    {seq} {kind} {cursor} [{generation}] {}",
+            gui_event_fallback(event)
+        )
+    }
+}
+
+fn gui_replay_runs(snapshot: &Value) -> Vec<GuiReplayRun> {
+    let revision = snapshot
+        .get("revision")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let mut runs = Vec::new();
+    for terminal in gui_terminal_list(snapshot) {
+        let terminal_id = terminal
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("main")
+            .to_owned();
+        let Some(events) = terminal.get("events").and_then(Value::as_array) else {
+            continue;
+        };
+        let mut order: Vec<String> = Vec::new();
+        let mut grouped: std::collections::BTreeMap<String, Vec<Value>> =
+            std::collections::BTreeMap::new();
+        for event in events {
+            if let Some(run_id) = event.get("run_id").and_then(Value::as_str) {
+                if !grouped.contains_key(run_id) {
+                    order.push(run_id.to_owned());
+                }
+                grouped
+                    .entry(run_id.to_owned())
+                    .or_default()
+                    .push(event.clone());
+            }
+        }
+        for run_id in order {
+            let Some(run_events) = grouped.get(&run_id) else {
+                continue;
+            };
+            let state = run_events
+                .iter()
+                .rev()
+                .find_map(|event| {
+                    (event.get("kind").and_then(Value::as_str) == Some("run_finished"))
+                        .then(|| {
+                            event
+                                .get("payload")
+                                .and_then(|payload| payload.get("run_state"))
+                                .and_then(Value::as_str)
+                        })
+                        .flatten()
+                })
+                .or_else(|| {
+                    run_events.iter().find_map(|event| {
+                        (event.get("kind").and_then(Value::as_str) == Some("run_started"))
+                            .then(|| {
+                                event
+                                    .get("payload")
+                                    .and_then(|payload| payload.get("state"))
+                                    .and_then(Value::as_str)
+                            })
+                            .flatten()
+                    })
+                })
+                .unwrap_or("running")
+                .to_owned();
+            let cell_index = run_events.iter().find_map(|event| {
+                event
+                    .get("payload")
+                    .and_then(|payload| payload.get("cell_index"))
+                    .and_then(Value::as_u64)
+                    .and_then(|index| usize::try_from(index).ok())
+            });
+            let mut generations: Vec<String> = Vec::new();
+            for event in run_events {
+                let generation = event
+                    .get("payload")
+                    .and_then(|payload| payload.get("generation"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("snapshot-rev-{revision}"));
+                if !generations.contains(&generation) {
+                    generations.push(generation);
+                }
+            }
+            runs.push(GuiReplayRun {
+                terminal_id: terminal_id.clone(),
+                run_id,
+                state,
+                generations,
+                cell_index,
+                events: run_events.clone(),
+            });
+        }
+    }
+    runs
+}
+
+/// Deterministic replay/journal lines for the GUI terminal view.
+#[must_use]
+pub fn replay_journal_lines(snapshot: &Value) -> Vec<String> {
+    let runs = gui_replay_runs(snapshot);
+    if runs.is_empty() {
+        return Vec::new();
+    }
+    let observer = gui_observer_active(snapshot);
+    let mut lines = vec![String::from(if observer {
+        "REPLAY & JOURNAL · READ-ONLY · recorded replay exact · fork disabled · live re-execution can diverge"
+    } else {
+        "REPLAY & JOURNAL · recorded replay exact · fork branches session · live re-execution can diverge"
+    })];
+    for run in &runs {
+        lines.push(run.head_line());
+        let omitted = run.events.len().saturating_sub(MAX_GUI_REPLAY_EVENTS);
+        if omitted > 0 {
+            lines.push(format!(
+                "    {omitted} earlier event(s) omitted (bounded journal)"
+            ));
+        }
+        for event in &run.events[omitted..] {
+            lines.push(GuiReplayRun::event_line(event));
+        }
+    }
+    lines
+}
+
+/// Build deterministic terminal-view lines shared by the GUI renderer and tests.
+#[must_use]
+pub fn terminal_view_lines(snapshot: &Value) -> Vec<String> {
+    let mut lines = Vec::new();
+    if let Some(switcher) = gui_terminal_switcher_line(snapshot) {
+        lines.push(switcher);
+    }
+    lines.extend(terminal_transcript_lines(snapshot, None));
+    lines.extend(replay_journal_lines(snapshot));
+    lines
+}
+
+/// Resolve the shared UI document carried by a snapshot for the GUI surface.
+///
+/// # Errors
+///
+/// Returns a named document diagnostic when the document is malformed.
+pub fn resolve_snapshot_ui_document(snapshot: &Value) -> Result<ResolvedDocument, DocumentError> {
+    let document = match snapshot.get("ui_document").filter(|value| !value.is_null()) {
+        Some(value) => UiDocument::parse_value(value)?,
+        None => UiDocument::parse_str(automata_ui::document::fixtures::RESPONSIVE_PANELS)?,
+    };
+    document.resolve(snapshot, &SurfaceFeatures::new(UiSurface::Gui))
+}
+
+fn egui_key_token(key: egui::Key) -> String {
+    match key {
+        egui::Key::Enter => String::from("enter"),
+        egui::Key::Escape => String::from("esc"),
+        egui::Key::Tab => String::from("tab"),
+        egui::Key::ArrowUp => String::from("up"),
+        egui::Key::ArrowDown => String::from("down"),
+        egui::Key::ArrowLeft => String::from("left"),
+        egui::Key::ArrowRight => String::from("right"),
+        egui::Key::Backspace => String::from("backspace"),
+        egui::Key::Delete => String::from("delete"),
+        egui::Key::Home => String::from("home"),
+        egui::Key::End => String::from("end"),
+        egui::Key::PageUp => String::from("pageup"),
+        egui::Key::PageDown => String::from("pagedown"),
+        other => format!("{other:?}").to_lowercase(),
+    }
+}
+
+fn egui_key_spec_matches(spec: &str, key: egui::Key, modifiers: egui::Modifiers) -> bool {
+    let lower = spec.to_lowercase();
+    let parts: Vec<&str> = lower.split('+').collect();
+    let Some((last, modifier_parts)) = parts.split_last() else {
+        return false;
+    };
+    let (mut ctrl, mut alt, mut shift) = (false, false, false);
+    for modifier in modifier_parts {
+        match *modifier {
+            "ctrl" | "control" => ctrl = true,
+            "alt" | "meta" => alt = true,
+            "shift" => shift = true,
+            _ => return false,
+        }
+    }
+    let actual_ctrl = modifiers.ctrl || modifiers.mac_cmd;
+    let actual_alt = modifiers.alt;
+    let actual_shift = modifiers.shift;
+    if ctrl != actual_ctrl || alt != actual_alt {
+        return false;
+    }
+    if last.len() > 1 && shift != actual_shift {
+        return false;
+    }
+    let token = egui_key_token(key);
+    if last.len() == 1 {
+        token == *last
+    } else {
+        token == *last || (token == "escape" && *last == "esc")
+    }
+}
+
+fn plugin_command_for_input(ctx: &egui::Context, snapshot: Option<&Value>) -> Option<String> {
+    let snapshot = snapshot?;
+    let commands = snapshot.get("plugin_commands").and_then(Value::as_array)?;
+    ctx.input(|input| {
+        input.events.iter().find_map(|event| {
+            let egui::Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } = event
+            else {
+                return None;
+            };
+            commands.iter().find_map(|command| {
+                let contexts_ok = command
+                    .get("contexts")
+                    .and_then(Value::as_array)
+                    .is_some_and(|contexts| {
+                        contexts.iter().any(|context| {
+                            matches!(context.as_str(), Some("global" | "conversation"))
+                        })
+                    });
+                if !contexts_ok {
+                    return None;
+                }
+                let keys = command.get("keys").and_then(Value::as_array)?;
+                keys.iter()
+                    .filter_map(Value::as_str)
+                    .any(|spec| egui_key_spec_matches(spec, *key, *modifiers))
+                    .then(|| command.get("id").and_then(Value::as_str).map(str::to_owned))
+                    .flatten()
+            })
+        })
+    })
 }
 
 impl eframe::App for AutomataGui {
@@ -235,14 +1608,22 @@ impl AutomataGui {
         let ctx = &ctx;
         self.frame_count = self.frame_count.saturating_add(1);
         self.apply_theme(ctx);
-        if self.last_poll.elapsed() >= Duration::from_millis(250) {
+        if self.poll_backend && self.last_poll.elapsed() >= Duration::from_millis(250) {
             self.refresh();
             self.last_poll = Instant::now();
         }
         ctx.request_repaint_after(Duration::from_millis(120));
         let escaped = ctx.input(|input| input.key_pressed(egui::Key::Escape));
         if escaped {
-            if self.palette_open {
+            if self.rewind_dialog.is_some() {
+                self.rewind_dialog = None;
+            } else if self.attachments_open {
+                self.attachments_open = false;
+            } else if self.attachment_preview.is_some() {
+                self.attachment_preview = None;
+            } else if self.confirm_delete {
+                self.confirm_delete = false;
+            } else if self.palette_open {
                 self.palette_open = false;
             } else if self.help_open {
                 self.help_open = false;
@@ -250,13 +1631,26 @@ impl AutomataGui {
                 self.artifact = None;
             }
         }
+        let search_key =
+            ctx.input(|input| input.modifiers.command && input.key_pressed(egui::Key::F));
+        if search_key {
+            ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique("gui-search")));
+        }
         let command = ctx.input(|input| input.modifiers.command && input.key_pressed(egui::Key::K));
         if command {
             self.palette_open = !self.palette_open;
             self.palette_query.clear();
         }
-        if ctx.input(|input| input.key_pressed(egui::Key::F1)) {
+        let help_key = ctx.input(|input| input.key_pressed(egui::Key::F1));
+        if help_key {
             self.help_open = true;
+        }
+        if !escaped
+            && !command
+            && !help_key
+            && let Some(command_id) = plugin_command_for_input(ctx, self.snapshot.as_ref())
+        {
+            self.act(json!({"type": "plugin_command", "id": command_id}));
         }
         let Some(snapshot) = self.snapshot.clone() else {
             egui::CentralPanel::default().show(ui, |ui| {
@@ -272,7 +1666,18 @@ impl AutomataGui {
             .and_then(Value::as_str)
             .unwrap_or("complete");
         let title = text(&session, "title");
-        let (label, colour) = status_label(status);
+        let paused = snapshot
+            .get("paused")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let theme = tokens::theme_from_snapshot(&snapshot);
+        let observer = gui_observer_active(&snapshot);
+        self.document_read_only = observer;
+        let (mut label, mut colour) = tokens::status_label(&theme, status);
+        if paused {
+            label = "Paused";
+            colour = tokens::colour(&theme, "accent");
+        }
 
         egui::Panel::top("topbar").exact_size(48.0).show(ui, |ui| {
             ui.horizontal_centered(|ui| {
@@ -322,13 +1727,51 @@ impl AutomataGui {
                                 }
                             }
                         });
-                    if status == "streaming" || status == "permission" {
+                    let current_theme = tokens::theme_from_snapshot(&snapshot);
+                    let catalog = automata_ui::ThemeCatalog::bundled();
+                    let themes = catalog.themes();
+                    let next_theme = themes
+                        .iter()
+                        .position(|item| item.name == current_theme.name)
+                        .map_or(0, |index| (index + 1) % themes.len());
+                    if let Some(next) = themes.get(next_theme)
+                        && ui
+                            .button(format!("Theme: {}", current_theme.label))
+                            .on_hover_text("Switch GUI theme")
+                            .clicked()
+                        && let Some(current) = self.snapshot.as_mut()
+                    {
+                        current["theme"] = json!(next.name);
+                    }
+                    ui.checkbox(&mut self.reduced_motion, "Reduce motion");
+                    if !observer {
+                        if status == "streaming" || status == "permission" {
+                            if ui
+                                .button(
+                                    RichText::new("Stop").color(tokens::colour(&theme, "warning")),
+                                )
+                                .clicked()
+                            {
+                                self.act(serde_json::json!({"type": "cancel"}));
+                            }
+                        }
                         if ui
-                            .button(RichText::new("Stop").color(Color32::from_rgb(255, 180, 84)))
+                            .button(if paused { "Resume" } else { "Pause" })
+                            .on_hover_text("Pause or resume the harness")
                             .clicked()
                         {
-                            self.act(serde_json::json!({"type": "cancel"}));
+                            self.act(if paused {
+                                serde_json::json!({"type": "harness_resume"})
+                            } else {
+                                serde_json::json!({"type": "harness_pause"})
+                            });
                         }
+                    } else {
+                        ui.label(
+                            RichText::new("Read-only observer")
+                                .color(tokens::colour(&theme, "focus"))
+                                .strong(),
+                        );
                     }
                     ui.label(RichText::new(label).color(colour).strong());
                 });
@@ -342,7 +1785,7 @@ impl AutomataGui {
                 .show(ui, |ui| {
                     ui.heading(RichText::new("automata").monospace());
                     ui.label(RichText::new("automata-workspace").small());
-                    if ui.button("+ New session").clicked() {
+                    if !observer && ui.button("+ New session").clicked() {
                         self.act(serde_json::json!({"type": "new_session"}));
                     }
                     ui.separator();
@@ -371,6 +1814,68 @@ impl AutomataGui {
                             }
                         }
                     }
+                    if !observer {
+                        ui.separator();
+                        ui.label(RichText::new("SESSION ACTIONS").small().weak());
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.rename_draft)
+                                .id(egui::Id::unique("gui-rename"))
+                                .hint_text("Rename active session"),
+                        );
+                        if ui
+                            .add_enabled(
+                                !self.rename_draft.trim().is_empty(),
+                                egui::Button::new("Rename"),
+                            )
+                            .clicked()
+                        {
+                            let title = self.rename_draft.trim().to_owned();
+                            let session = snapshot
+                                .get("session")
+                                .and_then(|session| session.get("id"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_owned();
+                            if !session.is_empty() {
+                                self.act(json!({
+                                    "type": "rename_session", "session": session, "title": title
+                                }));
+                                self.rename_draft.clear();
+                            }
+                        }
+                        if ui.button("Delete session").clicked() {
+                            self.confirm_delete = true;
+                        }
+                        if self.confirm_delete {
+                            ui.label(RichText::new("Delete this session and transcript?").small());
+                            ui.horizontal(|ui| {
+                                if ui.button("Confirm delete").clicked() {
+                                    let session = snapshot
+                                        .get("session")
+                                        .and_then(|session| session.get("id"))
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("")
+                                        .to_owned();
+                                    if !session.is_empty() {
+                                        self.act(json!({
+                                            "type": "delete_session", "session": session
+                                        }));
+                                    }
+                                    self.confirm_delete = false;
+                                }
+                                if ui.button("Cancel").clicked() {
+                                    self.confirm_delete = false;
+                                }
+                            });
+                        }
+                    } else {
+                        ui.separator();
+                        ui.label(
+                            RichText::new("Read-only observer: session actions disabled")
+                                .small()
+                                .weak(),
+                        );
+                    }
                     ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                         let context = snapshot.get("context").cloned().unwrap_or(Value::Null);
                         let percent = context.get("percent").and_then(Value::as_u64).unwrap_or(0);
@@ -390,7 +1895,13 @@ impl AutomataGui {
                             ("context", "Context"),
                             ("repl", "REPL"),
                             ("run", "Run"),
+                            ("goal", "Goal"),
+                            ("graph", "Graph"),
                             ("plugins", "Plugins"),
+                            ("registry", "Registry"),
+                            ("memory", "Memory"),
+                            ("automations", "Automations"),
+                            ("notifications", "Notifications"),
                         ] {
                             if ui
                                 .selectable_label(self.inspector_tab == id, label)
@@ -432,8 +1943,26 @@ impl AutomataGui {
                                 }
                             }
                         }
+                        "goal" => {
+                            self.render_goal_panel_gui(ui, &snapshot);
+                        }
+                        "graph" => {
+                            self.render_graph_panel_gui(ui, &snapshot);
+                        }
                         "plugins" => {
                             ui.label(RichText::new("Go UI plugins").small().weak());
+                            if let Some(custom) = snapshot
+                                .get("plugin_pane")
+                                .and_then(|pane| pane.get("custom_pane"))
+                            {
+                                let palette = document_palette(ui);
+                                if let Some(action) =
+                                    render_custom_pane_gui(ui, custom, &palette)
+                                {
+                                    self.notice =
+                                        Some(format!("Custom pane action {} requested", action));
+                                }
+                            }
                             if let Some(nodes) = snapshot
                                 .get("plugin_pane")
                                 .and_then(|pane| pane.get("scene"))
@@ -451,6 +1980,391 @@ impl AutomataGui {
                                     ui.label(RichText::new(text(plugin, "name")).strong());
                                     ui.label(
                                         RichText::new(text(plugin, "description")).small().weak(),
+                                    );
+                                }
+                            }
+                            for label in plugin_security_labels(&snapshot) {
+                                ui.label(RichText::new(label).small().weak());
+                            }
+                        }
+                        "registry" => {
+                            let data = snapshot
+                                .get("plugin_registry")
+                                .cloned()
+                                .unwrap_or(Value::Null);
+                            ui.label(RichText::new("Signed local plugin registry").small().weak());
+                            if let Some(packages) = data
+                                .pointer("/state/packages")
+                                .and_then(Value::as_object)
+                            {
+                                for (name, package) in packages {
+                                    let version = text(package, "version");
+                                    let disabled = package
+                                        .get("disabled")
+                                        .and_then(Value::as_bool)
+                                        .unwrap_or(false);
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{name} | {version} | {}",
+                                            if disabled { "disabled" } else { "enabled" }
+                                        ))
+                                        .strong(),
+                                    );
+                                    ui.horizontal(|ui| {
+                                        if !disabled && ui.button("Update").clicked() {
+                                            self.act(json!({
+                                                "type": "plugin_registry_update",
+                                                "package": name,
+                                            }));
+                                        }
+                                        if ui
+                                            .button(if disabled { "Enable" } else { "Disable" })
+                                            .clicked()
+                                        {
+                                            self.act(json!({
+                                                "type": if disabled {
+                                                    "plugin_registry_enable"
+                                                } else {
+                                                    "plugin_registry_disable"
+                                                },
+                                                "package": name,
+                                            }));
+                                        }
+                                        let has_history = package
+                                            .get("history")
+                                            .and_then(Value::as_array)
+                                            .is_some_and(|history| !history.is_empty());
+                                        if !disabled
+                                            && has_history
+                                            && ui.button("Rollback").clicked()
+                                        {
+                                            self.act(json!({
+                                                "type": "plugin_registry_rollback",
+                                                "package": name,
+                                            }));
+                                        }
+                                    });
+                                }
+                            }
+                            if let Some(packages) = data.get("packages").and_then(Value::as_array) {
+                                for package in packages {
+                                    let name = text(package, "name");
+                                    if name.is_empty() {
+                                        continue;
+                                    }
+                                    ui.label(RichText::new(name).strong());
+                                    ui.label(
+                                        RichText::new(text(package, "description")).small().weak(),
+                                    );
+                                    ui.horizontal(|ui| {
+                                        if ui.button("Preview").clicked() {
+                                            self.act(json!({
+                                                "type": "plugin_registry_preview",
+                                                "package": name,
+                                            }));
+                                        }
+                                        if ui.button("Install").clicked() {
+                                            self.act(json!({
+                                                "type": "plugin_registry_install",
+                                                "package": name,
+                                            }));
+                                        }
+                                    });
+                                }
+                            }
+                            if let Some(error) = data
+                                .get("index_error")
+                                .and_then(Value::as_str)
+                                .or_else(|| data.get("state_error").and_then(Value::as_str))
+                            {
+                                ui.label(RichText::new(error).small().weak());
+                            }
+                        }
+                        "memory" => {
+                            let data = snapshot.get("memory").cloned().unwrap_or(Value::Null);
+                            let enabled = data
+                                .pointer("/policy/enabled")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
+                            ui.label(
+                                RichText::new(format!(
+                                    "Persistent memory: {}",
+                                    if enabled { "enabled" } else { "disabled" }
+                                ))
+                                .strong(),
+                            );
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .button(if enabled { "Disable" } else { "Enable" })
+                                    .clicked()
+                                {
+                                    self.act(json!({
+                                        "type": "memory_configure",
+                                        "enabled": !enabled,
+                                    }));
+                                }
+                                if ui.button("Clear workspace").clicked() {
+                                    self.act(json!({
+                                        "type": "memory_clear",
+                                        "scope": "workspace",
+                                    }));
+                                }
+                                if ui.button("Rebuild search").clicked() {
+                                    self.act(json!({"type": "session_search_rebuild"}));
+                                }
+                            });
+                            if let Some(entries) = data
+                                .pointer("/store/entries")
+                                .and_then(Value::as_object)
+                            {
+                                ui.label(
+                                    RichText::new(format!("{} stored entries", entries.len()))
+                                        .small()
+                                        .weak(),
+                                );
+                                for (id, entry) in entries {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{id} | {}",
+                                            text(entry, "scope")
+                                        ))
+                                        .small(),
+                                    );
+                                }
+                            }
+                            if let Some(search) = snapshot.get("session_search") {
+                                let documents = search
+                                    .get("documents")
+                                    .and_then(Value::as_u64)
+                                    .unwrap_or(0);
+                                ui.label(
+                                    RichText::new(format!("Search index: {documents} documents"))
+                                        .small()
+                                        .weak(),
+                                );
+                            }
+                            ui.separator();
+                            ui.label(RichText::new("Search past sessions").small().weak());
+                            ui.horizontal(|ui| {
+                                let response = ui.add(
+                                    egui::TextEdit::singleline(&mut self.session_search_query)
+                                        .hint_text("query"),
+                                );
+                                let enter = response.lost_focus()
+                                    && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                                if ui.button("Search").clicked() || enter {
+                                    let query = self.session_search_query.trim().to_owned();
+                                    if !query.is_empty() {
+                                        let mut action = json!({
+                                            "type": "session_search",
+                                            "query": query,
+                                        });
+                                        if let Ok(days) =
+                                            self.session_search_retention_days.trim().parse::<u64>()
+                                        {
+                                            action["retention_days"] = json!(days);
+                                        }
+                                        self.act(action);
+                                    }
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("Retention days").small().weak());
+                                ui.add(
+                                    egui::TextEdit::singleline(
+                                        &mut self.session_search_retention_days,
+                                    )
+                                    .desired_width(50.0)
+                                    .hint_text("none"),
+                                );
+                            });
+                            if let Some(hits) = snapshot
+                                .get("session_search_hits")
+                                .and_then(Value::as_array)
+                            {
+                                ui.label(
+                                    RichText::new(format!("{} search hits", hits.len()))
+                                        .small()
+                                        .weak(),
+                                );
+                                for hit in hits {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{} [{}] {}",
+                                            text(hit, "source_link"),
+                                            text(hit, "kind"),
+                                            text(hit, "snippet")
+                                        ))
+                                        .small(),
+                                    );
+                                }
+                            }
+                        }
+                        "automations" => {
+                            let data = snapshot.get("automations").cloned().unwrap_or(Value::Null);
+                            let paused = data.get("paused").and_then(Value::as_bool).unwrap_or(false);
+                            ui.label(
+                                RichText::new(if paused {
+                                    "Durable automations | paused"
+                                } else {
+                                    "Durable automations | running"
+                                })
+                                .small()
+                                .weak(),
+                            );
+                            if ui
+                                .button(if paused { "Resume" } else { "Pause" })
+                                .clicked()
+                            {
+                                self.act(json!({
+                                    "type": if paused { "automation_resume" } else { "automation_pause" }
+                                }));
+                            }
+                            if let Some(items) =
+                                data.get("automations").and_then(Value::as_array)
+                            {
+                                for item in items {
+                                    let id = text(item, "id");
+                                    let enabled = item
+                                        .get("enabled")
+                                        .and_then(Value::as_bool)
+                                        .unwrap_or(false);
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{} | {} | last={}",
+                                            text(item, "name"),
+                                            if enabled { "enabled" } else { "disabled" },
+                                            item.get("last_run")
+                                                .map(|run| text(run, "status"))
+                                                .unwrap_or("-"),
+                                        ))
+                                        .strong(),
+                                    );
+                                    ui.horizontal(|ui| {
+                                        if ui.button("Run now").clicked() {
+                                            self.act(json!({
+                                                "type": "automation_run_now",
+                                                "id": id,
+                                            }));
+                                        }
+                                        if ui
+                                            .button(if enabled { "Disable" } else { "Enable" })
+                                            .clicked()
+                                        {
+                                            self.act(json!({
+                                                "type": if enabled { "automation_disable" } else { "automation_enable" },
+                                                "id": id,
+                                            }));
+                                        }
+                                    });
+                                }
+                            }
+                            if let Some(approvals) =
+                                data.get("pending_approvals").and_then(Value::as_array)
+                            {
+                                for approval in approvals {
+                                    let occurrence = text(approval, "id");
+                                    ui.label(
+                                        RichText::new(format!("Approval needed: {occurrence}"))
+                                            .small()
+                                            .strong(),
+                                    );
+                                    ui.horizontal(|ui| {
+                                        if ui.button("Approve").clicked() {
+                                            self.act(json!({
+                                                "type": "automation_approve",
+                                                "occurrence": occurrence,
+                                                "approve": true,
+                                            }));
+                                        }
+                                        if ui.button("Deny").clicked() {
+                                            self.act(json!({
+                                                "type": "automation_approve",
+                                                "occurrence": occurrence,
+                                                "approve": false,
+                                            }));
+                                        }
+                                    });
+                                }
+                            }
+                        }
+                        "notifications" => {
+                            let data = snapshot.get("notifications").cloned().unwrap_or(Value::Null);
+                            let enabled = data.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+                            ui.label(
+                                RichText::new(format!(
+                                    "Notifications | {}",
+                                    if enabled { "enabled" } else { "disabled (opt-in)" }
+                                ))
+                                .small()
+                                .weak(),
+                            );
+                            let quiet = data
+                                .get("quiet_hours")
+                                .is_some_and(|value| !value.is_null());
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .button(if enabled { "Disable" } else { "Enable" })
+                                    .clicked()
+                                {
+                                    self.act(json!({
+                                        "type": "notification_settings",
+                                        "enabled": !enabled,
+                                    }));
+                                }
+                                if ui.button("Send test").clicked() {
+                                    self.act(json!({
+                                        "type": "notification_test",
+                                        "event": "test",
+                                        "title": "GUI test notification",
+                                    }));
+                                }
+                                if quiet && ui.button("Clear quiet hours").clicked() {
+                                    self.act(json!({
+                                        "type": "notification_quiet",
+                                        "clear": true,
+                                    }));
+                                }
+                            });
+                            let channels = data
+                                .get("channels")
+                                .and_then(Value::as_object)
+                                .map_or(0, serde_json::Map::len);
+                            let rules = data
+                                .get("rules")
+                                .and_then(Value::as_array)
+                                .cloned()
+                                .unwrap_or_default();
+                            ui.label(
+                                RichText::new(format!(
+                                    "{channels} channels | {} rules",
+                                    rules.len()
+                                ))
+                                .small(),
+                            );
+                            for rule in rules {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} | {} | {}",
+                                        text(&rule, "id"),
+                                        text(&rule, "channel"),
+                                        text(&rule, "redaction"),
+                                    ))
+                                    .monospace(),
+                                );
+                            }
+                            if let Some(audit) = data.get("audit").and_then(Value::as_array) {
+                                ui.separator();
+                                ui.label(RichText::new("DELIVERY AUDIT").small().weak());
+                                for entry in audit.iter().rev().take(6) {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{} {} | {}",
+                                            text(entry, "rule"),
+                                            text(entry, "outcome"),
+                                            text(entry, "reason"),
+                                        ))
+                                        .small(),
                                     );
                                 }
                             }
@@ -487,37 +2401,176 @@ impl AutomataGui {
                                     );
                                 }
                             }
+                            Self::render_context_extras(ui, &snapshot);
                         }
                     }
                 });
         }
 
         egui::Panel::bottom("composer").show(ui, |ui| {
-            let disabled = status == "streaming" || status == "permission";
-            ui.add_enabled_ui(!disabled, |ui| {
-                ui.horizontal(|ui| {
-                    let response = ui.add(
-                        egui::TextEdit::multiline(&mut self.draft)
-                            .hint_text("Message the agent…")
-                            .desired_rows(2)
-                            .desired_width(f32::INFINITY),
+            if observer {
+                ui.label(
+                    RichText::new("Observer view · read-only transcript · input disabled")
+                        .color(tokens::colour(&theme, "warning"))
+                        .strong(),
+                );
+                return;
+            }
+            let queue = snapshot
+                .get("queue")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let queue_paused = snapshot
+                .get("queue_paused")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let busy = status == "streaming" || status == "permission" || paused;
+            if !queue.is_empty()
+                || paused
+                || queue_paused.is_some()
+                || status == "streaming"
+                || status == "permission"
+            {
+                ui.horizontal_wrapped(|ui| {
+                    let state = if let Some(reason) = &queue_paused {
+                        reason.as_str()
+                    } else if paused {
+                        "harness paused"
+                    } else {
+                        "running"
+                    };
+                    ui.label(
+                        RichText::new(format!("Queue {} | {state}", queue.len()))
+                            .small()
+                            .strong(),
                     );
-                    let enter = response.has_focus()
-                        && ui.input(|input| {
-                            input.key_pressed(egui::Key::Enter) && !input.modifiers.shift
-                        });
                     if ui
-                        .add_enabled(!self.draft.trim().is_empty(), egui::Button::new("Send"))
+                        .button(if paused {
+                            "Resume harness"
+                        } else {
+                            "Pause harness"
+                        })
                         .clicked()
-                        || enter
                     {
-                        let prompt = self.draft.trim().to_owned();
-                        if !prompt.is_empty() {
-                            self.act(serde_json::json!({"type": "submit", "text": prompt}));
+                        self.act(if paused {
+                            json!({"type": "harness_resume"})
+                        } else {
+                            json!({"type": "harness_pause"})
+                        });
+                    }
+                    if ui
+                        .button(if self.queue_next_round {
+                            "Next round"
+                        } else {
+                            "Next turn"
+                        })
+                        .on_hover_text("Queued prompt delivery mode")
+                        .clicked()
+                    {
+                        self.queue_next_round = !self.queue_next_round;
+                    }
+                    if ui
+                        .add_enabled(!queue.is_empty(), egui::Button::new("Take next"))
+                        .clicked()
+                    {
+                        self.take_queued();
+                    }
+                    if ui
+                        .add_enabled(!queue.is_empty(), egui::Button::new("Clear queue"))
+                        .clicked()
+                    {
+                        self.act(json!({"type": "queue_clear"}));
+                    }
+                    if queue_paused.is_some() && ui.button("Resume queue").clicked() {
+                        self.act(json!({"type": "queue_resume"}));
+                    }
+                });
+                for item in &queue {
+                    let id = text(item, "id").to_owned();
+                    let item_text = text(item, "text").to_owned();
+                    let mode = if text(item, "mode") == "next_round" {
+                        "Next round"
+                    } else {
+                        "Next turn"
+                    };
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(mode).small().weak());
+                        ui.label(&item_text);
+                        if ui.button("Edit queued").clicked() {
+                            self.draft = item_text.clone();
+                            self.act(json!({"type": "queue_cancel", "id": id}));
+                        }
+                        if ui.button("Cancel queued").clicked() {
+                            self.act(json!({"type": "queue_cancel", "id": id}));
+                        }
+                    });
+                }
+                ui.separator();
+            }
+            ui.horizontal(|ui| {
+                let response = ui.add(
+                    egui::TextEdit::multiline(&mut self.draft)
+                        .hint_text("Message the agent...")
+                        .desired_rows(2)
+                        .desired_width(f32::INFINITY),
+                );
+                let enter = response.has_focus()
+                    && ui.input(|input| {
+                        input.key_pressed(egui::Key::Enter) && !input.modifiers.shift
+                    });
+                let send_label = if busy { "Queue" } else { "Send" };
+                if ui
+                    .add_enabled(!self.draft.trim().is_empty(), egui::Button::new(send_label))
+                    .clicked()
+                    || enter
+                {
+                    self.submit_draft();
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Attachment path");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.attach_path)
+                        .id(egui::Id::unique("gui-attach-path"))
+                        .hint_text("/path/to/file")
+                        .desired_width(180.0),
+                );
+                if ui.button("Attach").clicked() {
+                    self.upload_attachment_path();
+                }
+                if ui.button("Attachments").clicked() {
+                    self.load_attachments();
+                }
+            });
+            let draft_ids = gui_draft_attachment_ids(&self.draft);
+            if !draft_ids.is_empty() {
+                let mut preview_id: Option<String> = None;
+                let mut remove_id: Option<String> = None;
+                ui.horizontal_wrapped(|ui| {
+                    for id in &draft_ids {
+                        let name = self
+                            .attachments
+                            .iter()
+                            .find(|item| text(item, "id") == id)
+                            .map(|item| text(item, "name").to_owned())
+                            .unwrap_or_else(|| id.clone());
+                        ui.label(format!("@{name}"));
+                        if ui.button(format!("Preview {name}")).clicked() {
+                            preview_id = Some(id.clone());
+                        }
+                        if ui.button(format!("Remove {name}")).clicked() {
+                            remove_id = Some(id.clone());
                         }
                     }
                 });
-            });
+                if let Some(id) = preview_id {
+                    self.preview_attachment(&id);
+                }
+                if let Some(id) = remove_id {
+                    self.draft = gui_remove_attachment_mention(&self.draft, &id);
+                }
+            }
             ui.horizontal(|ui| {
                 ui.label(RichText::new("AGENT").small().weak());
                 ui.label("Default");
@@ -555,16 +2608,202 @@ impl AutomataGui {
         });
 
         egui::CentralPanel::default().show(ui, |ui| {
-            if let Some(error) = &self.error {
-                ui.colored_label(Color32::from_rgb(217, 87, 87), error);
+            self.render_document_region(ui, &snapshot);
+            let hidden = snapshot
+                .get("hidden_transcript")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            let mut clear_search = false;
+            let mut undo_rewind = false;
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Search transcript");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.search_query)
+                        .id(egui::Id::unique("gui-search"))
+                        .hint_text("Search transcript...")
+                        .desired_width(240.0),
+                );
+                if ui.button("Clear search").clicked() {
+                    clear_search = true;
+                }
+                if !self.search_query.trim().is_empty() {
+                    let query = self.search_query.trim().to_lowercase();
+                    let count =
+                        snapshot
+                            .get("transcript")
+                            .and_then(Value::as_array)
+                            .map_or(0, |blocks| {
+                                blocks
+                                    .iter()
+                                    .filter(|block| gui_block_matches(block, &query))
+                                    .count()
+                            });
+                    ui.label(format!("{count} matches"));
+                }
+                if hidden > 0 {
+                    ui.label(format!("{hidden} hidden by rewind"));
+                    if ui.button("Undo rewind").clicked() {
+                        undo_rewind = true;
+                    }
+                }
+            });
+            if clear_search {
+                self.search_query.clear();
             }
+            if undo_rewind {
+                self.act(json!({"type": "rewind_undo"}));
+            }
+            let display_error = self.error.clone().or_else(|| {
+                snapshot
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_owned)
+            });
+            if let Some(error) = display_error {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Connection / error").small().weak());
+                    ui.colored_label(tokens::colour(&theme, "danger"), &error);
+                    if self.retry_action.is_some() {
+                        if ui.button("Retry").clicked()
+                            && let Some(action) = self.retry_action.take()
+                        {
+                            self.act(action);
+                        }
+                    } else if ui.button("Reconnect").clicked() {
+                        self.refresh();
+                    }
+                });
+            }
+            if let Some(notice) = self.notice.clone() {
+                ui.label(RichText::new(notice).strong());
+            }
+            let query = self.search_query.trim().to_lowercase();
+            let has_terminals = snapshot
+                .get("terminals")
+                .and_then(Value::as_array)
+                .is_some_and(|items| !items.is_empty());
             egui::ScrollArea::vertical()
-                .stick_to_bottom(true)
+                .stick_to_bottom(!has_terminals)
                 .show(ui, |ui| {
+                    if has_terminals {
+                        let terminal_observer = gui_observer_active(&snapshot);
+                        if terminal_observer {
+                            ui.label(
+                                RichText::new("OBSERVER · READ-ONLY · no input/run/terminate")
+                                    .color(tokens::colour(&theme, "warning"))
+                                    .strong(),
+                            );
+                        }
+                        ui.label(RichText::new("Terminals").strong());
+                        let terminals = gui_terminal_list(&snapshot);
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .selectable_label(self.terminal_selected.is_none(), "All terminals")
+                                .clicked()
+                            {
+                                self.terminal_selected = None;
+                            }
+                            for terminal in &terminals {
+                                let id = terminal
+                                    .get("id")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("main");
+                                let state = terminal
+                                    .get("state")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("idle");
+                                let unread =
+                                    terminal.get("unread").and_then(Value::as_u64).unwrap_or(0);
+                                let mut label = format!("{id} · {state}");
+                                if unread > 0 {
+                                    label.push_str(&format!(" · {unread} unread"));
+                                }
+                                let selected = self.terminal_selected.as_deref() == Some(id);
+                                if ui.selectable_label(selected, label).clicked() {
+                                    self.terminal_selected = Some(id.to_owned());
+                                }
+                            }
+                        });
+                        let selected_id = self.terminal_selected.as_deref().filter(|id| {
+                            terminals.iter().any(|terminal| {
+                                terminal.get("id").and_then(Value::as_str) == Some(*id)
+                            })
+                        });
+                        for line in terminal_transcript_lines(&snapshot, selected_id) {
+                            ui.monospace(line);
+                        }
+                        let runs = gui_replay_runs(&snapshot);
+                        if !runs.is_empty() {
+                            ui.add_space(8.0);
+                            ui.label(RichText::new("Replay & journal").strong());
+                            ui.label(
+                                RichText::new(if terminal_observer {
+                                    "Recorded replay exact · fork disabled · live re-execution can diverge"
+                                } else {
+                                    "Recorded replay exact · fork branches session · live re-execution can diverge"
+                                })
+                                .small()
+                                .weak(),
+                            );
+                            for run in &runs {
+                                let key = (run.terminal_id.clone(), run.run_id.clone());
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.monospace(run.head_line().trim());
+                                    let reviewing = self.replay_review.as_ref() == Some(&key);
+                                    let review_label = if reviewing {
+                                        format!("Hide review {}", run.run_id)
+                                    } else {
+                                        format!("Review {}", run.run_id)
+                                    };
+                                    if ui.button(review_label).clicked() {
+                                        if reviewing {
+                                            self.replay_review = None;
+                                        } else {
+                                            self.replay_review = Some(key.clone());
+                                        }
+                                    }
+                                    if !terminal_observer
+                                        && let Some(index) = run.cell_index
+                                        && ui
+                                            .button(format!("Fork from here {}", run.run_id))
+                                            .clicked()
+                                    {
+                                        let preview = format!("Fork session before cell {index}");
+                                        self.request_rewind(index, preview);
+                                    }
+                                });
+                                if self.replay_review.as_ref() == Some(&key) {
+                                    let omitted =
+                                        run.events.len().saturating_sub(MAX_GUI_REPLAY_EVENTS);
+                                    if omitted > 0 {
+                                        ui.monospace(format!(
+                                            "{omitted} earlier event(s) omitted (bounded journal)"
+                                        ));
+                                    }
+                                    for event in &run.events[omitted..] {
+                                        ui.monospace(GuiReplayRun::event_line(event));
+                                    }
+                                }
+                            }
+                        }
+                        ui.add_space(10.0);
+                    }
                     if let Some(blocks) = snapshot.get("transcript").and_then(Value::as_array) {
+                        let mut shown = 0usize;
                         for (index, block) in blocks.iter().enumerate() {
-                            ui.push_id(index, |ui| self.render_block(ui, block));
+                            if has_terminals && text(block, "type") == "cell" {
+                                continue;
+                            }
+                            if !gui_block_matches(block, &query) {
+                                continue;
+                            }
+                            shown += 1;
+                            ui.push_id(index, |ui| self.render_block(ui, block, index, observer));
                             ui.add_space(10.0);
+                        }
+                        if shown == 0 && !query.is_empty() {
+                            ui.label("No transcript matches.");
                         }
                     }
                 });
@@ -592,10 +2831,46 @@ impl AutomataGui {
                         ("style:loom", "Style: Loom", "Ink-blue working notebook"),
                         ("style:folio", "Style: Folio", "Editorial calm"),
                         ("style:signal", "Style: Signal", "High-contrast instrument"),
+                        ("search", "Search transcript", "Filter transcript messages"),
+                        (
+                            "goal",
+                            "Goal panel",
+                            "Set, pause, complete or clear the goal",
+                        ),
+                        ("graph", "Graph inspector", "Inspect workspace graph facts"),
+                        (
+                            "attachments",
+                            "Manage attachments",
+                            "List session attachments",
+                        ),
+                        (
+                            "pause-harness",
+                            "Pause or resume harness",
+                            "Control prompt delivery",
+                        ),
+                        (
+                            "undo-rewind",
+                            "Undo last rewind",
+                            "Restore hidden transcript suffix",
+                        ),
+                        (
+                            "clear-queue",
+                            "Clear queued prompts",
+                            "Drop waiting follow-up prompts",
+                        ),
+                        ("reconnect", "Reconnect", "Reload state from the backend"),
                         ("help", "Keyboard shortcuts", "Open help"),
                     ];
                     let query = self.palette_query.to_lowercase();
                     for (id, label, description) in commands {
+                        if observer
+                            && matches!(
+                                id,
+                                "new-session" | "pause-harness" | "clear-queue" | "undo-rewind"
+                            )
+                        {
+                            continue;
+                        }
                         if !query.is_empty()
                             && !label.to_lowercase().contains(&query)
                             && !description.to_lowercase().contains(&query)
@@ -615,9 +2890,83 @@ impl AutomataGui {
                                         serde_json::json!({"type": "set_style", "style": style}),
                                     );
                                 }
+                                "search" => {
+                                    ui.ctx().memory_mut(|memory| {
+                                        memory.request_focus(egui::Id::unique("gui-search"))
+                                    });
+                                }
+                                "goal" => {
+                                    self.inspector_tab = String::from("goal");
+                                    self.inspector_open = true;
+                                }
+                                "graph" => {
+                                    self.inspector_tab = String::from("graph");
+                                    self.inspector_open = true;
+                                }
+                                "attachments" => self.load_attachments(),
+                                "pause-harness" => {
+                                    let paused = snapshot
+                                        .get("paused")
+                                        .and_then(Value::as_bool)
+                                        .unwrap_or(false);
+                                    self.act(if paused {
+                                        json!({"type": "harness_resume"})
+                                    } else {
+                                        json!({"type": "harness_pause"})
+                                    });
+                                }
+                                "undo-rewind" => self.act(json!({"type": "rewind_undo"})),
+                                "clear-queue" => self.act(json!({"type": "queue_clear"})),
+                                "reconnect" => self.refresh(),
                                 "help" => self.help_open = true,
                                 _ => {}
                             }
+                        }
+                    }
+                    let plugin_commands: Vec<(String, String, String)> = snapshot
+                        .get("plugin_commands")
+                        .and_then(Value::as_array)
+                        .map(|items| {
+                            items
+                                .iter()
+                                .filter(|command| {
+                                    command.get("palette").and_then(Value::as_bool) == Some(true)
+                                        && command
+                                            .get("contexts")
+                                            .and_then(Value::as_array)
+                                            .is_some_and(|contexts| {
+                                                contexts.iter().any(|context| {
+                                                    context.as_str() == Some("palette")
+                                                })
+                                            })
+                                })
+                                .filter_map(|command| {
+                                    let id = command.get("id").and_then(Value::as_str)?;
+                                    let title =
+                                        command.get("title").and_then(Value::as_str).unwrap_or(id);
+                                    let description = command
+                                        .get("description")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("");
+                                    Some((
+                                        id.to_owned(),
+                                        format!("Plugin command: {title}"),
+                                        description.to_owned(),
+                                    ))
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    for (id, label, description) in plugin_commands {
+                        if !query.is_empty()
+                            && !label.to_lowercase().contains(&query)
+                            && !description.to_lowercase().contains(&query)
+                        {
+                            continue;
+                        }
+                        if ui.button(format!("{label}  —  {description}")).clicked() {
+                            self.palette_open = false;
+                            self.act(json!({"type": "plugin_command", "id": id}));
                         }
                     }
                 });
@@ -632,10 +2981,16 @@ impl AutomataGui {
                 .open(&mut help_open)
                 .show(ctx, |ui| {
                     ui.label("Ctrl K - Command palette");
-                    ui.label("Enter — Send prompt");
-                    ui.label("Shift+Enter — New line");
-                    ui.label("Esc — Close overlay");
-                    ui.label("F1 — Open help");
+                    ui.label("Ctrl F - Search transcript");
+                    ui.label("Enter - Send prompt");
+                    ui.label("Shift+Enter - New line");
+                    ui.label("Esc - Close overlay");
+                    ui.label("F1 - Open help");
+                    ui.label("Alt-1..7 - Switch view tabs");
+                    ui.label(
+                        "Terminal tabs - Select a terminal pane; Replay & journal Review/Fork",
+                    );
+                    ui.label("Theme - Cycle bundled theme; Reduce motion - disable animation");
                     ui.label("All controls remain reachable from the keyboard.");
                 });
             self.help_open = help_open;
@@ -661,11 +3016,694 @@ impl AutomataGui {
                 self.artifact = None;
             }
         }
+        if let Some(dialog) = self.rewind_dialog.clone() {
+            let mut open = true;
+            let mut action: Option<Value> = None;
+            let mut cancel = false;
+            egui::Window::new("Rewind conversation")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    ui.label(&dialog.preview);
+                    ui.label(
+                        RichText::new("Later messages are hidden from this conversation; the audit log keeps them.")
+                            .small()
+                            .weak(),
+                    );
+                    ui.checkbox(
+                        &mut self.rewind_restore_workspace,
+                        "Also restore workspace Git checkpoint",
+                    );
+                    ui.horizontal(|ui| {
+                        if ui.button("Confirm rewind").clicked() {
+                            action = Some(json!({
+                                "type": "rewind",
+                                "index": dialog.index,
+                                "expected_revision": dialog.expected_revision,
+                                "restore_workspace": self.rewind_restore_workspace,
+                            }));
+                        }
+                        if ui.button("Fork from here").clicked() {
+                            action = Some(json!({
+                                "type": "rewind_fork",
+                                "index": dialog.index,
+                                "expected_revision": dialog.expected_revision,
+                            }));
+                        }
+                        if ui.button("Cancel rewind").clicked() {
+                            cancel = true;
+                        }
+                    });
+                });
+            if let Some(action) = action {
+                self.act(action);
+                self.rewind_dialog = None;
+            } else if !open || cancel {
+                self.rewind_dialog = None;
+            }
+        }
+        if self.attachments_open {
+            let attachments = self.attachments.clone();
+            let mut open = true;
+            let mut preview: Option<String> = None;
+            let mut close_clicked = false;
+            egui::Window::new("Session attachments")
+                .collapsible(false)
+                .resizable(true)
+                .default_size([460.0, 320.0])
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    if attachments.is_empty() {
+                        ui.label("No stored attachments for this session.");
+                    }
+                    for item in &attachments {
+                        let id = text(item, "id");
+                        let name = text(item, "name");
+                        let kind = text(item, "kind");
+                        let bytes = item.get("bytes").and_then(Value::as_u64).unwrap_or(0);
+                        ui.horizontal(|ui| {
+                            ui.label(format!("{name} | {kind} | {bytes} bytes"));
+                            if ui.button(format!("Preview {name}")).clicked() {
+                                preview = Some(id.to_owned());
+                            }
+                        });
+                    }
+                    if ui.button("Close attachments").clicked() {
+                        close_clicked = true;
+                    }
+                });
+            if close_clicked {
+                open = false;
+            }
+            if let Some(id) = preview {
+                self.preview_attachment(&id);
+            }
+            if !open {
+                self.attachments_open = false;
+            }
+        }
+        if let Some(preview) = self.attachment_preview.clone() {
+            let mut open = true;
+            egui::Window::new("Attachment preview")
+                .collapsible(false)
+                .resizable(true)
+                .default_size([560.0, 360.0])
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    ui.monospace(&preview);
+                });
+            if !open {
+                self.attachment_preview = None;
+            }
+        }
     }
 }
 
 impl AutomataGui {
-    fn render_block(&mut self, ui: &mut egui::Ui, block: &Value) {
+    fn render_document_region(&mut self, ui: &mut egui::Ui, snapshot: &Value) {
+        match resolve_snapshot_ui_document(snapshot) {
+            Ok(resolved) => {
+                let palette = document_palette(ui);
+                egui::Frame::group(ui.style())
+                    .fill(palette.surface)
+                    .stroke(egui::Stroke::new(1.0, palette.border))
+                    .show(ui, |ui| {
+                        let report = SurfaceFeatures::new(UiSurface::Gui).capability_report();
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new("Shared UI document")
+                                    .small()
+                                    .strong()
+                                    .color(palette.text),
+                            );
+                            ui.label(
+                                RichText::new(format!(
+                                    "schema {} | {} intrinsics | fallback {}",
+                                    resolved.schema_version,
+                                    report.supported.len(),
+                                    resolved.fallback_count()
+                                ))
+                                .small()
+                                .color(palette.muted),
+                            );
+                        });
+                        ui.separator();
+                        self.render_document_node(ui, &resolved.root, &palette);
+                    });
+                ui.add_space(8.0);
+            }
+            Err(error) => {
+                ui.colored_label(
+                    Color32::from_rgb(217, 87, 87),
+                    format!("Shared UI document error: {} ({})", error, error.code()),
+                );
+                ui.add_space(8.0);
+            }
+        }
+    }
+
+    fn render_document_node(
+        &mut self,
+        ui: &mut egui::Ui,
+        node: &ResolvedNode,
+        palette: &DocumentPalette,
+    ) {
+        match node {
+            ResolvedNode::Fallback { text, .. } => {
+                ui.label(RichText::new(text).italics().color(palette.danger));
+            }
+            ResolvedNode::Rendered {
+                id,
+                kind,
+                text,
+                title,
+                action,
+                hints,
+                props,
+                children,
+                items,
+            } => {
+                ui.push_id(["ui-document", id.as_str()], |ui| {
+                    let label = hints
+                        .get("gui.aria-label")
+                        .map(String::as_str)
+                        .or(title.as_deref())
+                        .or(text.as_deref())
+                        .unwrap_or(id.as_str());
+                    match kind {
+                        Intrinsic::Stack
+                        | Intrinsic::Column
+                        | Intrinsic::Box
+                        | Intrinsic::Border
+                        | Intrinsic::Card => {
+                            if *kind == Intrinsic::Card {
+                                egui::Frame::group(ui.style())
+                                    .fill(palette.surface)
+                                    .stroke(egui::Stroke::new(1.0, palette.border))
+                                    .show(ui, |ui| {
+                                        self.render_document_container(
+                                            ui,
+                                            title.as_deref(),
+                                            text.as_deref(),
+                                            children,
+                                            palette,
+                                        );
+                                    });
+                            } else {
+                                self.render_document_container(
+                                    ui,
+                                    title.as_deref(),
+                                    text.as_deref(),
+                                    children,
+                                    palette,
+                                );
+                            }
+                        }
+                        Intrinsic::Row | Intrinsic::TabStrip => {
+                            self.render_document_row(
+                                ui,
+                                *kind,
+                                title.as_deref(),
+                                text.as_deref(),
+                                children,
+                                items,
+                                palette,
+                            );
+                        }
+                        Intrinsic::Text | Intrinsic::Markdown | Intrinsic::Toast => {
+                            if let Some(title) = title {
+                                ui.label(RichText::new(title).strong().color(palette.text));
+                            }
+                            if let Some(text) = text {
+                                ui.label(RichText::new(text).color(palette.text));
+                            }
+                            for child in children {
+                                self.render_document_node(ui, child, palette);
+                            }
+                        }
+                        Intrinsic::HoverCard => {
+                            if let Some(title) = title {
+                                ui.label(
+                                    RichText::new(title).small().strong().color(palette.muted),
+                                );
+                            }
+                            if let Some(text) = text {
+                                ui.label(RichText::new(text).italics().color(palette.text));
+                            }
+                        }
+                        Intrinsic::Button => {
+                            let button_label =
+                                text.as_deref().or(title.as_deref()).unwrap_or(label);
+                            if !self.document_read_only
+                                && ui
+                                    .add(egui::Button::new(
+                                        RichText::new(button_label).color(palette.text),
+                                    ))
+                                    .clicked()
+                            {
+                                if let Some(action) = action {
+                                    self.act_document_action(*action, props);
+                                }
+                            }
+                        }
+                        Intrinsic::List | Intrinsic::Tree => {
+                            self.render_document_row(
+                                ui,
+                                *kind,
+                                title.as_deref(),
+                                text.as_deref(),
+                                children,
+                                items,
+                                palette,
+                            );
+                        }
+                        Intrinsic::Code | Intrinsic::Diff => {
+                            if let Some(text) = text {
+                                ui.label(RichText::new(text).monospace().color(palette.text));
+                            }
+                        }
+                        Intrinsic::Separator => {
+                            ui.separator();
+                        }
+                        Intrinsic::Progress => {
+                            let max = props
+                                .get("max")
+                                .map(Scalar::as_text)
+                                .and_then(|value| value.parse::<f64>().ok())
+                                .unwrap_or(100.0)
+                                .max(1.0);
+                            let value = props
+                                .get("value")
+                                .map(Scalar::as_text)
+                                .and_then(|value| value.parse::<f64>().ok())
+                                .or_else(|| {
+                                    text.as_deref().and_then(|value| value.parse::<f64>().ok())
+                                })
+                                .unwrap_or(0.0)
+                                .clamp(0.0, max);
+                            ui.add(
+                                egui::ProgressBar::new((value / max) as f32)
+                                    .desired_width(180.0)
+                                    .text(format!("{} / {}", value as u64, max as u64)),
+                            );
+                        }
+                        Intrinsic::Input | Intrinsic::Select => {
+                            let mut value = text.clone().unwrap_or_default();
+                            if self.document_read_only {
+                                ui.label(
+                                    RichText::new(format!("{label}: {value}")).color(palette.muted),
+                                );
+                            } else if *kind == Intrinsic::Input {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut value)
+                                        .hint_text(label)
+                                        .desired_width(180.0),
+                                );
+                            } else {
+                                ui.label(
+                                    RichText::new(format!("{label}: {value}")).color(palette.text),
+                                );
+                            }
+                        }
+                        Intrinsic::Toggle => {
+                            let mut checked = props
+                                .get("checked")
+                                .map(Scalar::as_text)
+                                .is_some_and(|value| value == "true" || value == "1");
+                            if self.document_read_only {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{}: {}",
+                                        text.as_deref().unwrap_or(label),
+                                        if checked { "on" } else { "off" }
+                                    ))
+                                    .color(palette.muted),
+                                );
+                            } else if ui
+                                .checkbox(&mut checked, text.as_deref().unwrap_or(label))
+                                .changed()
+                            {
+                                if let Some(action) = action {
+                                    self.act_document_action(*action, props);
+                                }
+                            }
+                        }
+                        Intrinsic::Overlay | Intrinsic::Modal | Intrinsic::Table => {
+                            egui::Frame::group(ui.style())
+                                .fill(palette.surface)
+                                .stroke(egui::Stroke::new(1.0, palette.border))
+                                .show(ui, |ui| {
+                                    self.render_document_container(
+                                        ui,
+                                        title.as_deref(),
+                                        text.as_deref(),
+                                        children,
+                                        palette,
+                                    );
+                                });
+                        }
+                        Intrinsic::SceneRef => {
+                            ui.label(
+                                RichText::new(
+                                    text.as_deref().unwrap_or("Embedded scene unavailable"),
+                                )
+                                .italics()
+                                .color(palette.danger),
+                            );
+                        }
+                    }
+                });
+            }
+        }
+    }
+
+    fn render_document_container(
+        &mut self,
+        ui: &mut egui::Ui,
+        title: Option<&str>,
+        text: Option<&str>,
+        children: &[ResolvedNode],
+        palette: &DocumentPalette,
+    ) {
+        if let Some(title) = title {
+            ui.label(RichText::new(title).strong().color(palette.accent));
+        }
+        if let Some(text) = text {
+            ui.label(RichText::new(text).color(palette.text));
+        }
+        for child in children {
+            self.render_document_node(ui, child, palette);
+        }
+    }
+
+    fn render_document_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        kind: Intrinsic,
+        title: Option<&str>,
+        text: Option<&str>,
+        children: &[ResolvedNode],
+        items: &[ResolvedItem],
+        palette: &DocumentPalette,
+    ) {
+        if let Some(title) = title {
+            ui.label(RichText::new(title).strong().color(palette.accent));
+        }
+        if let Some(text) = text {
+            ui.label(RichText::new(text).color(palette.text));
+        }
+        ui.horizontal_wrapped(|ui| {
+            for (index, item) in items.iter().enumerate() {
+                ui.push_id(index, |ui| {
+                    if kind == Intrinsic::TabStrip {
+                        let response = ui.selectable_label(
+                            item.active,
+                            RichText::new(&item.text).color(if item.active {
+                                palette.accent
+                            } else {
+                                palette.text
+                            }),
+                        );
+                        if response.clicked() {
+                            self.act(json!({"type": "select_session", "session": item.id}));
+                        }
+                    } else {
+                        ui.label(RichText::new(&item.text).color(palette.text));
+                    }
+                });
+            }
+            for child in children {
+                self.render_document_node(ui, child, palette);
+            }
+        });
+    }
+
+    fn act_document_action(
+        &mut self,
+        action: ActionId,
+        props: &std::collections::BTreeMap<String, Scalar>,
+    ) {
+        if self.document_read_only {
+            return;
+        }
+        match action {
+            ActionId::NewSession => self.act(json!({"type": "new_session"})),
+            ActionId::Cancel => self.act(json!({"type": "cancel"})),
+            ActionId::Submit => {
+                self.submit_draft();
+            }
+            ActionId::SelectSession => {
+                if let Some(session) = props.get("session").map(Scalar::as_text) {
+                    self.act(json!({"type": "select_session", "session": session}));
+                }
+            }
+            ActionId::Toggle => {
+                self.inspector_open = !self.inspector_open;
+            }
+            ActionId::Dismiss => {
+                self.error = None;
+            }
+            ActionId::CloseSessionTab => {
+                if let Some(session) = props.get("session").map(Scalar::as_text) {
+                    self.act(json!({"type": "close_session_tab", "session": session}));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl AutomataGui {
+    fn render_goal_panel_gui(&mut self, ui: &mut egui::Ui, snapshot: &Value) {
+        let goal = snapshot.get("goal").cloned().unwrap_or(Value::Null);
+        if goal.is_object() {
+            ui.label(RichText::new("GOAL").small().weak());
+            ui.label(RichText::new(text(&goal, "objective")).strong());
+            ui.label(
+                RichText::new(format!("status {}", text(&goal, "status")))
+                    .small()
+                    .strong(),
+            );
+            ui.label(format!(
+                "tokens {} / {} | turns {} / {}",
+                goal.get("tokens_used").and_then(Value::as_u64).unwrap_or(0),
+                goal.get("token_budget")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
+                goal.get("turns_used").and_then(Value::as_u64).unwrap_or(0),
+                goal.get("turn_budget").and_then(Value::as_u64).unwrap_or(0),
+            ));
+            let evidence = text(&goal, "evidence");
+            if !evidence.is_empty() {
+                ui.label(format!("evidence: {evidence}"));
+            }
+        } else {
+            ui.label("No goal set for this session.");
+        }
+        ui.separator();
+        ui.label("Objective");
+        ui.add(
+            egui::TextEdit::singleline(&mut self.goal_objective)
+                .id(egui::Id::unique("gui-goal-objective"))
+                .hint_text("What should the agent finish?"),
+        );
+        let mut action: Option<Value> = None;
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Set goal").clicked() {
+                let objective = self.goal_objective.trim().to_owned();
+                if objective.is_empty() {
+                    self.error = Some(String::from("a goal objective is required"));
+                } else {
+                    action = Some(json!({
+                        "type": "goal_action", "action": "set", "objective": objective
+                    }));
+                    self.goal_objective.clear();
+                }
+            }
+            if ui.button("Pause goal").clicked() {
+                action = Some(json!({"type": "goal_action", "action": "pause"}));
+            }
+            if ui.button("Resume goal").clicked() {
+                action = Some(json!({"type": "goal_action", "action": "resume"}));
+            }
+            if ui.button("Clear goal").clicked() {
+                action = Some(json!({"type": "goal_action", "action": "clear"}));
+            }
+        });
+        ui.separator();
+        ui.label("Completion evidence");
+        ui.add(
+            egui::TextEdit::singleline(&mut self.goal_evidence)
+                .id(egui::Id::unique("gui-goal-evidence"))
+                .hint_text("Proof that the objective is done"),
+        );
+        if ui.button("Complete goal").clicked() {
+            let evidence = self.goal_evidence.trim().to_owned();
+            if evidence.is_empty() {
+                self.error = Some(String::from("evidence is required to complete a goal"));
+            } else {
+                action = Some(json!({
+                    "type": "goal_action", "action": "complete", "evidence": evidence
+                }));
+                self.goal_evidence.clear();
+            }
+        }
+        if let Some(action) = action {
+            self.act(action);
+        }
+    }
+
+    fn render_graph_panel_gui(&mut self, ui: &mut egui::Ui, snapshot: &Value) {
+        let graph = snapshot.get("graph").cloned().unwrap_or(Value::Null);
+        let nodes = graph
+            .get("nodes")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let edges = graph
+            .get("edges")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        ui.label(RichText::new("GRAPH INSPECTOR").small().weak());
+        ui.add(
+            egui::TextEdit::singleline(&mut self.graph_filter)
+                .id(egui::Id::unique("gui-graph-filter"))
+                .hint_text("Filter nodes and edges..."),
+        );
+        let filter = self.graph_filter.trim().to_lowercase();
+        let matches = |value: &Value, fields: &[&str]| -> bool {
+            filter.is_empty()
+                || fields.iter().any(|field| {
+                    value
+                        .get(*field)
+                        .and_then(Value::as_str)
+                        .is_some_and(|field_value| field_value.to_lowercase().contains(&filter))
+                })
+        };
+        let visible_nodes: Vec<&Value> = nodes
+            .iter()
+            .filter(|node| matches(node, &["id", "kind", "label", "path", "detail"]))
+            .collect();
+        let visible_edges: Vec<&Value> = edges
+            .iter()
+            .filter(|edge| matches(edge, &["from", "to", "kind"]))
+            .collect();
+        ui.label(format!(
+            "{} / {} nodes | {} / {} edges",
+            visible_nodes.len(),
+            nodes.len(),
+            visible_edges.len(),
+            edges.len()
+        ));
+        if nodes.is_empty() {
+            ui.label("No graph index data is available for this session.");
+            return;
+        }
+        if visible_nodes.is_empty() {
+            ui.label("No graph nodes match this filter.");
+        }
+        for node in visible_nodes {
+            let id = text(node, "id");
+            ui.label(format!(
+                "{} | {} | {}:{} | {}",
+                text(node, "label"),
+                text(node, "kind"),
+                text(node, "path"),
+                node.get("line").and_then(Value::as_u64).unwrap_or(0),
+                if text(node, "detail").is_empty() {
+                    id
+                } else {
+                    text(node, "detail")
+                }
+            ));
+        }
+        for edge in visible_edges {
+            ui.label(format!(
+                "{} -> {} | {}",
+                text(edge, "from"),
+                text(edge, "to"),
+                text(edge, "kind")
+            ));
+        }
+    }
+
+    fn render_context_extras(ui: &mut egui::Ui, snapshot: &Value) {
+        ui.separator();
+        ui.label(RichText::new("INSTRUCTIONS").small().weak());
+        if let Some(items) = snapshot.get("instructions").and_then(Value::as_array) {
+            if items.is_empty() {
+                ui.label(
+                    RichText::new("No instruction fragments recorded.")
+                        .small()
+                        .weak(),
+                );
+            }
+            for item in items {
+                ui.label(format!(
+                    "{} | {} | {} | {} tokens",
+                    text(item, "name"),
+                    text(item, "kind"),
+                    text(item, "source"),
+                    item.get("tokens").and_then(Value::as_u64).unwrap_or(0)
+                ));
+            }
+        }
+        ui.separator();
+        ui.label(RichText::new("SYMBOLS").small().weak());
+        if let Some(items) = snapshot.get("symbols").and_then(Value::as_array) {
+            if items.is_empty() {
+                ui.label(RichText::new("No annotated symbols yet.").small().weak());
+            }
+            for item in items {
+                ui.label(format!(
+                    "{} | {} | {}:{}",
+                    text(item, "name"),
+                    text(item, "kind"),
+                    text(item, "source"),
+                    item.get("line").and_then(Value::as_u64).unwrap_or(0)
+                ));
+            }
+        }
+        ui.separator();
+        ui.label(RichText::new("SUBAGENTS").small().weak());
+        if let Some(items) = snapshot.get("subagents").and_then(Value::as_array) {
+            if items.is_empty() {
+                ui.label(
+                    RichText::new("No subagent runs in this session.")
+                        .small()
+                        .weak(),
+                );
+            }
+            for item in items {
+                ui.label(format!(
+                    "{} | {} | {} | {} tokens",
+                    text(item, "task"),
+                    text(item, "status"),
+                    text(item, "role"),
+                    item.get("tokens").and_then(Value::as_u64).unwrap_or(0)
+                ));
+                if let Some(trace) = item.get("trace").and_then(Value::as_array) {
+                    let lines: Vec<&str> = trace.iter().filter_map(Value::as_str).collect();
+                    if !lines.is_empty() {
+                        ui.collapsing("Trace", |ui| {
+                            for line in lines {
+                                ui.label(RichText::new(line).monospace().small());
+                            }
+                        });
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl AutomataGui {
+    fn render_block(&mut self, ui: &mut egui::Ui, block: &Value, index: usize, observer: bool) {
         if text(block, "type") == "permission"
             && text(block, "action") != "operator.ask"
             && text(block, "state") != "pending"
@@ -819,7 +3857,7 @@ impl AutomataGui {
                         if let Some(of) = block.get("rerun_of").and_then(Value::as_u64) {
                             ui.label(RichText::new(format!("rerun of cell {of}")).small().weak());
                         }
-                        if state == "ok" && ui.button("Rerun").clicked() {
+                        if state == "ok" && !observer && ui.button("Rerun").clicked() {
                             self.act(serde_json::json!({"type": "rerun", "cell": n}));
                         }
                     });
@@ -871,7 +3909,7 @@ impl AutomataGui {
                         if !answer.is_empty() {
                             ui.label(format!("Answer: {answer}"));
                         }
-                        if state == "pending" {
+                        if state == "pending" && !observer {
                             if options.is_empty() {
                                 ui.horizontal(|ui| {
                                     ui.text_edit_singleline(&mut self.question_answer);
@@ -927,7 +3965,7 @@ impl AutomataGui {
                                 ui.label(format!("source: {joined}"));
                             }
                         }
-                        if state == "pending" {
+                        if state == "pending" && !observer {
                             ui.horizontal(|ui| {
                                 if ui.button("Deny").clicked() {
                                     self.act(serde_json::json!({"type": "permission_answer", "permission": id, "decision": "deny"}));
@@ -953,6 +3991,15 @@ impl AutomataGui {
                 ui.label(text(block, "text"));
             }
         }
+        let kind = text(block, "type");
+        if matches!(kind, "user" | "say" | "closing" | "thought") && !text(block, "id").is_empty() {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(text(block, "id")).small().weak());
+                if !observer && ui.button("Rewind message").clicked() {
+                    self.request_rewind(index, gui_block_preview(block));
+                }
+            });
+        }
     }
 }
 
@@ -976,13 +4023,42 @@ pub fn run(client: BackendClient) -> eframe::Result {
     )
 }
 
+/// Advertise the shared UI document intrinsics supported by the GUI.
+#[must_use]
+pub fn ui_document_capabilities() -> automata_ui::document::CapabilityReport {
+    automata_ui::document::SurfaceFeatures::new(automata_ui::document::UiSurface::Gui)
+        .capability_report()
+}
+
+/// Parse and validate one shared UI document and resolve it for the GUI.
+///
+/// # Errors
+///
+/// Returns a named document diagnostic when the document is malformed.
+pub fn resolve_ui_document(
+    input: &str,
+    snapshot: &serde_json::Value,
+) -> Result<automata_ui::document::ResolvedDocument, automata_ui::document::DocumentError> {
+    let document = automata_ui::document::UiDocument::parse_str(input)?;
+    document.resolve(
+        snapshot,
+        &automata_ui::document::SurfaceFeatures::new(automata_ui::document::UiSurface::Gui),
+    )
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{status_label, text};
+    use super::{
+        document_role_colour, gui_attachment_preview, gui_base64_decode, gui_base64_encode,
+        gui_block_matches, gui_draft_attachment_ids, gui_remove_attachment_mention,
+        plugin_security_labels, terminal_view_lines, text, tokens,
+    };
+    use eframe::egui::{Color32, Visuals};
     use serde_json::json;
 
     #[test]
     fn status_labels_cover_every_ui_state() {
+        let theme = tokens::default_theme();
         for (state, expected) in [
             ("streaming", "Streaming"),
             ("permission", "Permission"),
@@ -991,7 +4067,7 @@ mod tests {
             ("error", "Error"),
             ("complete", "Complete"),
         ] {
-            assert_eq!(status_label(state).0, expected);
+            assert_eq!(tokens::status_label(&theme, state).0, expected);
         }
     }
 
@@ -1000,5 +4076,240 @@ mod tests {
         let value = json!({"title": "hello"});
         assert_eq!(text(&value, "title"), "hello");
         assert_eq!(text(&value, "missing"), "");
+    }
+
+    #[test]
+    fn document_palette_maps_theme_roles_to_egui_visuals() {
+        let mut visuals = Visuals::dark();
+        visuals.override_text_color = Some(Color32::from_rgb(1, 2, 3));
+        visuals.widgets.noninteractive.fg_stroke.color = Color32::from_rgb(4, 5, 6);
+        visuals.hyperlink_color = Color32::from_rgb(7, 8, 9);
+        visuals.faint_bg_color = Color32::from_rgb(10, 11, 12);
+        visuals.widgets.inactive.bg_stroke.color = Color32::from_rgb(13, 14, 15);
+        visuals.error_fg_color = Color32::from_rgb(16, 17, 18);
+        assert_eq!(
+            document_role_colour(&visuals, "text"),
+            Color32::from_rgb(1, 2, 3)
+        );
+        assert_eq!(
+            document_role_colour(&visuals, "muted"),
+            Color32::from_rgb(4, 5, 6)
+        );
+        assert_eq!(
+            document_role_colour(&visuals, "accent"),
+            Color32::from_rgb(7, 8, 9)
+        );
+        assert_eq!(
+            document_role_colour(&visuals, "surface"),
+            Color32::from_rgb(10, 11, 12)
+        );
+        assert_eq!(
+            document_role_colour(&visuals, "border"),
+            Color32::from_rgb(13, 14, 15)
+        );
+        assert_eq!(
+            document_role_colour(&visuals, "danger"),
+            Color32::from_rgb(16, 17, 18)
+        );
+    }
+    #[test]
+    fn plugin_security_labels_surface_trust_isolation_and_warnings() {
+        let snapshot = json!({
+            "plugin_projections": {
+                "plugins": [
+                    {
+                        "name": "signed",
+                        "trust_label": "signed:acme",
+                        "signature": "verified",
+                        "isolation": "sandbox:landlock",
+                        "declared_capabilities": ["tool:register", "ui:pane"]
+                    },
+                    {
+                        "name": "loose",
+                        "trust_label": "unsigned",
+                        "signature": "unsigned",
+                        "isolation": "unsandboxed",
+                        "isolation_warning": "runs UNSANDBOXED"
+                    }
+                ]
+            }
+        });
+        let labels = plugin_security_labels(&snapshot);
+        assert_eq!(labels.len(), 2);
+        assert!(labels[0].contains("signed:acme"), "{labels:?}");
+        assert!(labels[0].contains("sandbox:landlock"), "{labels:?}");
+        assert!(labels[0].contains("tool:register"), "{labels:?}");
+        assert!(labels[1].contains("unsigned"), "{labels:?}");
+        assert!(labels[1].contains("runs UNSANDBOXED"), "{labels:?}");
+    }
+
+    #[test]
+    fn base64_and_attachment_preview_round_trip_and_bound_output() {
+        let encoded = gui_base64_encode(
+            b"hello attachment
+line two
+",
+        );
+        assert_eq!(encoded, "aGVsbG8gYXR0YWNobWVudApsaW5lIHR3bwo=");
+        assert_eq!(
+            gui_base64_decode(&encoded),
+            b"hello attachment
+line two
+"
+        );
+        let preview = gui_attachment_preview(
+            "note.txt",
+            b"hello attachment
+line two
+",
+        );
+        assert!(preview.contains("note.txt (26 bytes)"), "{preview}");
+        assert!(preview.contains("hello attachment"), "{preview}");
+        let binary = gui_attachment_preview("blob.bin", &[0xff, 0x00, 0x10]);
+        assert!(binary.contains("ff 00 10"), "{binary}");
+    }
+
+    #[test]
+    fn draft_attachment_mentions_parse_and_remove_one_at_a_time() {
+        let draft = "check @attachment:att-1 (a.txt) and @attachment:att-2 (b.txt) ";
+        assert_eq!(
+            gui_draft_attachment_ids(draft),
+            vec![String::from("att-1"), String::from("att-2")]
+        );
+        let removed = gui_remove_attachment_mention(draft, "att-1");
+        assert!(!removed.contains("att-1"), "{removed}");
+        assert!(removed.contains("att-2"), "{removed}");
+    }
+
+    #[test]
+    fn terminal_view_lines_render_states_semantics_observer_and_unknown_fallback() {
+        let snapshot = json!({
+            "read_only": true,
+            "observer": true,
+            "terminals": [{
+                "id": "main", "purpose": "primary python", "state": "running",
+                "read_only": true, "unread": 1,
+                "tools_executed": ["automata.terminal.run", "automata.fs.edit"],
+                "events": [
+                    {"kind": "run_started", "payload": {"run_id": "main-run-1", "text": "print('x')"}},
+                    {"kind": "output_delta", "payload": {"text": "\u{1b}[31mx\u{1b}[0m"}},
+                    {"kind": "semantic_cell", "payload": {"cell": "diff", "path": "note.py", "diff": "-old\n+new"}},
+                    {"kind": "mystery", "payload": {"text": "unknown fallback"}}
+                ]
+            }]
+        });
+        let lines = terminal_view_lines(&snapshot).join("\n");
+        assert!(lines.contains("OBSERVER"), "{lines}");
+        assert!(
+            lines.contains("[main] primary python · running · 1 unread · READ-ONLY"),
+            "{lines}"
+        );
+        assert!(
+            lines.contains("REPL-Tools: automata.terminal.run, automata.fs.edit"),
+            "{lines}"
+        );
+        assert!(lines.contains("diff note.py"), "{lines}");
+        assert!(lines.contains("+new"), "{lines}");
+        assert!(lines.contains("unknown fallback"), "{lines}");
+        assert!(!lines.contains('\u{1b}'), "{lines}");
+    }
+
+    #[test]
+    fn transcript_search_matches_nested_fields_and_rejects_unrelated_text() {
+        let block = json!({
+            "type": "cell",
+            "id": "cell-0",
+            "code": "feed(chunk)",
+            "stdout": "closed and valid",
+            "annotations": ["commit_ready"]
+        });
+        assert!(gui_block_matches(&block, ""));
+        assert!(gui_block_matches(&block, "feed(chunk)"));
+        assert!(gui_block_matches(&block, "commit_ready"));
+        assert!(!gui_block_matches(&block, "unrelated"));
+    }
+    #[test]
+    fn terminal_view_lines_include_switcher_replay_journal_and_bounds() {
+        let snapshot = json!({
+            "revision": 4,
+            "session": {"id": "chat", "title": "Terminal"},
+            "terminals": [
+                {
+                    "id": "main", "purpose": "primary python", "state": "idle",
+                    "read_only": false, "unread": 2,
+                    "tools_executed": ["automata.terminal.run", "automata.fs.edit"],
+                    "events": [
+                        {"seq": 1, "cursor": "c0:1", "run_id": "main-run-1", "kind": "run_started", "payload": {"run_id": "main-run-1", "text": "print('a')", "state": "ok", "cell_index": 0, "generation": "gen-a"}},
+                        {"seq": 2, "cursor": "c0:2", "run_id": "main-run-1", "kind": "output_delta", "payload": {"text": "a\n", "generation": "gen-a"}},
+                        {"seq": 3, "cursor": "c0:3", "run_id": "main-run-1", "kind": "semantic_cell", "payload": {"cell": "diff", "path": "note.py", "summary": "Edited", "diff": "-old\n+new"}},
+                        {"seq": 4, "cursor": "c0:4", "run_id": "main-run-1", "kind": "semantic_cell", "payload": {"cell": "table", "columns": ["a", "b"], "rows": [["1", "2"]]}},
+                        {"seq": 5, "cursor": "c0:5", "run_id": "main-run-1", "kind": "semantic_cell", "payload": {"cell": "markdown", "text": "**safe**"}},
+                        {"seq": 6, "cursor": "c0:6", "run_id": "main-run-1", "kind": "run_finished", "payload": {"run_state": "ok", "generation": "gen-b"}}
+                    ]
+                },
+                {
+                    "id": "worker", "purpose": "worker build", "state": "running",
+                    "read_only": false, "unread": 0,
+                    "events": [
+                        {"seq": 1, "cursor": "c0:1", "run_id": "worker-run-1", "kind": "run_started", "payload": {"run_id": "worker-run-1", "text": "build()", "state": "running", "cell_index": 1}}
+                    ]
+                }
+            ]
+        });
+        let lines = terminal_view_lines(&snapshot).join("\n");
+        for needle in [
+            "TERMINALS",
+            "[main] primary python · idle · 2 unread",
+            "REPL-Tools: automata.terminal.run, automata.fs.edit",
+            "REPLAY & JOURNAL",
+            "main-run-1 · main · ok · generation gen-a, snapshot-rev-4, gen-b (changed generation components)",
+            "live re-execution can diverge",
+            "diff note.py",
+            "+new",
+            "table · \"a\" │ \"b\"",
+            "**safe**",
+        ] {
+            assert!(lines.contains(needle), "missing {needle} in:\n{lines}");
+        }
+        let observer = json!({
+            "revision": 4,
+            "read_only": true,
+            "observer": true,
+            "terminals": [{
+                "id": "main", "purpose": "primary python", "state": "idle",
+                "read_only": true, "unread": 0,
+                "events": snapshot["terminals"][0]["events"].clone()
+            }]
+        });
+        let observer_lines = terminal_view_lines(&observer).join("\n");
+        assert!(
+            observer_lines.contains("OBSERVER · READ-ONLY"),
+            "{observer_lines}"
+        );
+        assert!(observer_lines.contains("fork disabled"), "{observer_lines}");
+        assert!(
+            !observer_lines.contains("fork branches session"),
+            "{observer_lines}"
+        );
+        let mut many = Vec::new();
+        for index in 0..600u64 {
+            many.push(json!({
+                "seq": index + 1,
+                "cursor": format!("c0:{}", index + 1),
+                "run_id": format!("run-{}", index / 3),
+                "kind": if index % 3 == 0 { "run_started" } else { "output_delta" },
+                "payload": {"run_id": format!("run-{}", index / 3), "text": "x", "state": "ok"}
+            }));
+        }
+        let bounded = json!({
+            "revision": 1,
+            "terminals": [{"id": "main", "purpose": "bounded", "state": "idle", "events": many}]
+        });
+        let bounded_lines = terminal_view_lines(&bounded).join("\n");
+        assert!(
+            bounded_lines.contains("earlier event(s) omitted"),
+            "{bounded_lines}"
+        );
+        assert!(!bounded_lines.contains('\u{1b}'));
     }
 }

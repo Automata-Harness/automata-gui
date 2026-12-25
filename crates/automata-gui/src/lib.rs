@@ -1296,6 +1296,7 @@ impl AutomataGui {
                             ("goal", "Goal"),
                             ("graph", "Graph"),
                             ("plugins", "Plugins"),
+                            ("registry", "Registry"),
                             ("automations", "Automations"),
                             ("notifications", "Notifications"),
                         ] {
@@ -1381,6 +1382,99 @@ impl AutomataGui {
                             }
                             for label in plugin_security_labels(&snapshot) {
                                 ui.label(RichText::new(label).small().weak());
+                            }
+                        }
+                        "registry" => {
+                            let data = snapshot
+                                .get("plugin_registry")
+                                .cloned()
+                                .unwrap_or(Value::Null);
+                            ui.label(RichText::new("Signed local plugin registry").small().weak());
+                            if let Some(packages) = data
+                                .pointer("/state/packages")
+                                .and_then(Value::as_object)
+                            {
+                                for (name, package) in packages {
+                                    let version = text(package, "version");
+                                    let disabled = package
+                                        .get("disabled")
+                                        .and_then(Value::as_bool)
+                                        .unwrap_or(false);
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{name} | {version} | {}",
+                                            if disabled { "disabled" } else { "enabled" }
+                                        ))
+                                        .strong(),
+                                    );
+                                    ui.horizontal(|ui| {
+                                        if !disabled && ui.button("Update").clicked() {
+                                            self.act(json!({
+                                                "type": "plugin_registry_update",
+                                                "package": name,
+                                            }));
+                                        }
+                                        if ui
+                                            .button(if disabled { "Enable" } else { "Disable" })
+                                            .clicked()
+                                        {
+                                            self.act(json!({
+                                                "type": if disabled {
+                                                    "plugin_registry_enable"
+                                                } else {
+                                                    "plugin_registry_disable"
+                                                },
+                                                "package": name,
+                                            }));
+                                        }
+                                        let has_history = package
+                                            .get("history")
+                                            .and_then(Value::as_array)
+                                            .is_some_and(|history| !history.is_empty());
+                                        if !disabled
+                                            && has_history
+                                            && ui.button("Rollback").clicked()
+                                        {
+                                            self.act(json!({
+                                                "type": "plugin_registry_rollback",
+                                                "package": name,
+                                            }));
+                                        }
+                                    });
+                                }
+                            }
+                            if let Some(packages) = data.get("packages").and_then(Value::as_array) {
+                                for package in packages {
+                                    let name = text(package, "name");
+                                    if name.is_empty() {
+                                        continue;
+                                    }
+                                    ui.label(RichText::new(name.clone()).strong());
+                                    ui.label(
+                                        RichText::new(text(package, "description")).small().weak(),
+                                    );
+                                    ui.horizontal(|ui| {
+                                        if ui.button("Preview").clicked() {
+                                            self.act(json!({
+                                                "type": "plugin_registry_preview",
+                                                "package": name,
+                                            }));
+                                        }
+                                        if ui.button("Install").clicked() {
+                                            self.act(json!({
+                                                "type": "plugin_registry_install",
+                                                "package": name,
+                                            }));
+                                        }
+                                    });
+                                }
+                            }
+                            if let Some(error) = data
+                                .get("index_error")
+                                .and_then(Value::as_str)
+                                .or_else(|| data.get("state_error").and_then(Value::as_str))
+                            {
+                                ui.label(RichText::new(error).small().weak());
                             }
                         }
                         "automations" => {

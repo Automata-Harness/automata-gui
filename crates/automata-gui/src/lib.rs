@@ -935,6 +935,180 @@ fn document_palette(ui: &egui::Ui) -> DocumentPalette {
     }
 }
 
+fn gui_sanitize_text(input: &str, max_chars: usize) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\u{1b}' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for next in chars.by_ref() {
+                    if ('@'..='~').contains(&next) {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        if ch == '\n' || ch == '\t' || ch == '\r' {
+            out.push(ch);
+        } else if ch.is_control() {
+            out.push('\u{b7}');
+        } else {
+            out.push(ch);
+        }
+    }
+    if out.chars().count() <= max_chars {
+        out
+    } else {
+        out.chars()
+            .take(max_chars.saturating_sub(14))
+            .collect::<String>()
+            + "… [truncated]"
+    }
+}
+
+/// Build deterministic terminal-view lines shared by the GUI renderer and tests.
+#[must_use]
+pub fn terminal_view_lines(snapshot: &Value) -> Vec<String> {
+    let Some(terminals) = snapshot.get("terminals").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let observer = snapshot
+        .get("read_only")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || snapshot
+            .get("observer")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+    let mut lines = Vec::new();
+    if observer {
+        lines.push(String::from(
+            "OBSERVER · READ-ONLY · no input/run/terminate",
+        ));
+    }
+    for terminal in terminals {
+        let id = terminal.get("id").and_then(Value::as_str).unwrap_or("main");
+        let purpose = terminal
+            .get("purpose")
+            .and_then(Value::as_str)
+            .unwrap_or("python terminal");
+        let state = terminal
+            .get("state")
+            .and_then(Value::as_str)
+            .unwrap_or("idle");
+        let unread = terminal.get("unread").and_then(Value::as_u64).unwrap_or(0);
+        let read_only = observer
+            || terminal
+                .get("read_only")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        let mut header = format!("[{id}] {purpose} · {state}");
+        if unread > 0 {
+            header.push_str(&format!(" · {unread} unread"));
+        }
+        if read_only {
+            header.push_str(" · READ-ONLY");
+        }
+        lines.push(header);
+        if let Some(events) = terminal.get("events").and_then(Value::as_array) {
+            for event in events {
+                let kind = event
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown");
+                let payload = event.get("payload").cloned().unwrap_or(Value::Null);
+                match kind {
+                    "run_started" => {
+                        let run_id = payload
+                            .get("run_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("run");
+                        lines.push(format!("  ── run {run_id} ──"));
+                        let code = gui_sanitize_text(
+                            payload.get("text").and_then(Value::as_str).unwrap_or(""),
+                            4096,
+                        );
+                        for line in code.lines() {
+                            lines.push(format!("  > {line}"));
+                        }
+                    }
+                    "output_delta" => {
+                        let text = gui_sanitize_text(
+                            payload.get("text").and_then(Value::as_str).unwrap_or(""),
+                            8192,
+                        );
+                        for line in text.lines() {
+                            lines.push(format!("  {line}"));
+                        }
+                    }
+                    "semantic_cell" => {
+                        let cell = payload
+                            .get("cell")
+                            .and_then(Value::as_str)
+                            .unwrap_or("semantic");
+                        match cell {
+                            "diff" => {
+                                let path =
+                                    payload.get("path").and_then(Value::as_str).unwrap_or("");
+                                lines.push(format!("  diff {path}"));
+                                let diff = gui_sanitize_text(
+                                    payload.get("diff").and_then(Value::as_str).unwrap_or(""),
+                                    8192,
+                                );
+                                for line in diff.lines() {
+                                    lines.push(format!("  {line}"));
+                                }
+                            }
+                            "markdown" => {
+                                let text = gui_sanitize_text(
+                                    payload.get("text").and_then(Value::as_str).unwrap_or(""),
+                                    4096,
+                                );
+                                for line in text.lines() {
+                                    lines.push(format!("  {line}"));
+                                }
+                            }
+                            _ => {
+                                lines.push(format!(
+                                    "  [{cell}] {}",
+                                    gui_sanitize_text(&payload.to_string(), 512)
+                                ));
+                            }
+                        }
+                    }
+                    "run_finished" => {
+                        let state = payload
+                            .get("run_state")
+                            .and_then(Value::as_str)
+                            .unwrap_or("done");
+                        lines.push(format!("  run finished · {state}"));
+                        if let Some(exception) = payload
+                            .get("exception")
+                            .and_then(Value::as_str)
+                            .filter(|value| !value.is_empty())
+                        {
+                            for line in gui_sanitize_text(exception, 4096).lines() {
+                                lines.push(format!("  {line}"));
+                            }
+                        }
+                    }
+                    _ => {
+                        let text = payload
+                            .get("text")
+                            .and_then(Value::as_str)
+                            .map_or_else(|| payload.to_string(), str::to_owned);
+                        lines.push(format!("  [{kind}] {}", gui_sanitize_text(&text, 512)));
+                    }
+                }
+            }
+        }
+        lines.push(String::new());
+    }
+    lines
+}
+
 /// Resolve the shared UI document carried by a snapshot for the GUI surface.
 ///
 /// # Errors
@@ -2065,12 +2239,25 @@ impl AutomataGui {
                 ui.label(RichText::new(notice).strong());
             }
             let query = self.search_query.trim().to_lowercase();
+            let has_terminals = snapshot
+                .get("terminals")
+                .and_then(Value::as_array)
+                .is_some_and(|items| !items.is_empty());
             egui::ScrollArea::vertical()
                 .stick_to_bottom(true)
                 .show(ui, |ui| {
+                    if has_terminals {
+                        for line in terminal_view_lines(&snapshot) {
+                            ui.monospace(line);
+                        }
+                        ui.add_space(10.0);
+                    }
                     if let Some(blocks) = snapshot.get("transcript").and_then(Value::as_array) {
                         let mut shown = 0usize;
                         for (index, block) in blocks.iter().enumerate() {
+                            if has_terminals && text(block, "type") == "cell" {
+                                continue;
+                            }
                             if !gui_block_matches(block, &query) {
                                 continue;
                             }
@@ -3295,7 +3482,7 @@ mod tests {
     use super::{
         document_role_colour, gui_attachment_preview, gui_base64_decode, gui_base64_encode,
         gui_block_matches, gui_draft_attachment_ids, gui_remove_attachment_mention,
-        plugin_security_labels, status_label, text,
+        plugin_security_labels, status_label, terminal_view_lines, text,
     };
     use eframe::egui::{Color32, Visuals};
     use serde_json::json;
@@ -3422,6 +3609,34 @@ line two
         let removed = gui_remove_attachment_mention(draft, "att-1");
         assert!(!removed.contains("att-1"), "{removed}");
         assert!(removed.contains("att-2"), "{removed}");
+    }
+
+    #[test]
+    fn terminal_view_lines_render_states_semantics_observer_and_unknown_fallback() {
+        let snapshot = json!({
+            "read_only": true,
+            "observer": true,
+            "terminals": [{
+                "id": "main", "purpose": "primary python", "state": "running",
+                "read_only": true, "unread": 1,
+                "events": [
+                    {"kind": "run_started", "payload": {"run_id": "main-run-1", "text": "print('x')"}},
+                    {"kind": "output_delta", "payload": {"text": "\u{1b}[31mx\u{1b}[0m"}},
+                    {"kind": "semantic_cell", "payload": {"cell": "diff", "path": "note.py", "diff": "-old\n+new"}},
+                    {"kind": "mystery", "payload": {"text": "unknown fallback"}}
+                ]
+            }]
+        });
+        let lines = terminal_view_lines(&snapshot).join("\n");
+        assert!(lines.contains("OBSERVER"), "{lines}");
+        assert!(
+            lines.contains("[main] primary python · running · 1 unread · READ-ONLY"),
+            "{lines}"
+        );
+        assert!(lines.contains("diff note.py"), "{lines}");
+        assert!(lines.contains("+new"), "{lines}");
+        assert!(lines.contains("unknown fallback"), "{lines}");
+        assert!(!lines.contains('\u{1b}'), "{lines}");
     }
 
     #[test]

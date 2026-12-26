@@ -4324,7 +4324,7 @@ impl AutomataGui {
         let window = context.get("window").and_then(Value::as_u64).unwrap_or(0);
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.add(
-                egui::ProgressBar::new((percent.min(100) as f32) / 100.0)
+                egui::ProgressBar::new(f32::from(u8::try_from(percent.min(100)).unwrap_or(100)) / 100.0)
                     .text(format!("{percent}% | {used} of {window} tokens")),
             );
             if let Some(sections) = context.get("sections").and_then(Value::as_array) {
@@ -4891,7 +4891,7 @@ impl AutomataGui {
                     };
                     let _ = block_id;
                     ui.horizontal_wrapped(|ui| {
-                        ui.add_space((depth as f32) * 14.0);
+                        ui.add_space(f32::from(u8::try_from(depth.min(24)).unwrap_or(24)) * 14.0);
                         ui.label(RichText::new("\u{251c}\u{2500}").monospace().color(muted));
                         let mut label = path.to_owned();
                         if dir && !label.ends_with('/') {
@@ -4977,8 +4977,8 @@ impl AutomataGui {
             .and_then(Value::as_array)
             .map(|items| items.iter().filter_map(Value::as_str).collect())
             .unwrap_or_default();
-        let to_user = targets.is_empty() || targets.iter().any(|target| *target == "user");
-        let to_context = targets.iter().any(|target| *target == "context");
+        let to_user = targets.is_empty() || targets.contains(&"user");
+        let to_context = targets.contains(&"context");
         let value = block.get("value").unwrap_or(&Value::Null);
         let fallback = text(block, "fallback");
         let label = block

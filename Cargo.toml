@@ -48,6 +48,8 @@ nursery = { level = "warn", priority = -1 }
 # manifest.
 [workspace.lints.cargo]
 unused_dependencies = "allow"
+unused_workspace_dependencies = "allow"
+unused_workspace_package_fields = "allow"
 
 [workspace.dependencies]
 # Only what the first waves need, pinned here so an item never adds a row but
@@ -57,7 +59,11 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.145"
 thiserror = "2.0.17"
 toml = "0.9.8"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+image = { version = "0.25", default-features = false, features = [
+  "png",
+  "jpeg",
+  "webp",
+] }
 toml_edit = "0.25.19"
 rusqlite = { version = "0.37.0", features = ["bundled"] }
 zeroize = { version = "1.8.2", features = ["derive"] }

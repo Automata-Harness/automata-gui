@@ -2213,7 +2213,7 @@ impl AutomataGui {
                             self.render_graph_panel_gui(ui, &snapshot);
                         }
                         "plugins" => {
-                            ui.label(RichText::new("Go UI plugins").small().weak());
+                            ui.label(RichText::new("Automata UI plugins").small().weak());
                             if let Some(custom) = snapshot
                                 .get("plugin_pane")
                                 .and_then(|pane| pane.get("custom_pane"))
@@ -4673,7 +4673,8 @@ impl AutomataGui {
     fn render_show_markdown_gui(ui: &mut egui::Ui, source: &str, theme: &automata_ui::Theme) {
         let accent = tokens::colour(theme, "accent");
         for line in source.lines() {
-            let trimmed = line.trim();
+            let rendered = automata_ui::math::render_math_in_text(line);
+            let trimmed = rendered.trim();
             if trimmed.is_empty() {
                 ui.add_space(4.0);
                 continue;
@@ -4967,7 +4968,94 @@ impl AutomataGui {
             });
     }
 
-    fn render_show_block(ui: &mut egui::Ui, block: &Value, theme: &automata_ui::Theme) {
+    fn show_media_bytes(
+        &self,
+        source: &automata_ui::show_media::MediaSource,
+    ) -> Result<Vec<u8>, String> {
+        match source {
+            automata_ui::show_media::MediaSource::Attachment(id) => {
+                let value = self
+                    .client
+                    .action(&serde_json::json!({"type": "attachment_get", "id": id}))
+                    .map_err(|error| format!("attachment load failed: {error}"))?;
+                if let Some(error) = value.get("error").and_then(Value::as_str) {
+                    return Err(format!("attachment load failed: {error}"));
+                }
+                let data = value
+                    .get("data")
+                    .and_then(Value::as_str)
+                    .filter(|data| !data.is_empty())
+                    .ok_or_else(|| String::from("attachment has no media data"))?;
+                let bytes = gui_base64_decode(data);
+                if bytes.len() > 25 * 1024 * 1024 {
+                    return Err(String::from("attachment exceeds the 25 MiB limit"));
+                }
+                Ok(bytes)
+            }
+            automata_ui::show_media::MediaSource::Path(path) => {
+                let root = std::env::current_dir()
+                    .and_then(std::fs::canonicalize)
+                    .map_err(|error| format!("workspace unavailable: {error}"))?;
+                let candidate = std::fs::canonicalize(root.join(path))
+                    .map_err(|_| format!("media path not found: {path}"))?;
+                if !candidate.starts_with(&root) || !candidate.is_file() {
+                    return Err(String::from("media path escapes the workspace"));
+                }
+                let metadata = std::fs::metadata(&candidate)
+                    .map_err(|error| format!("media metadata failed: {error}"))?;
+                if metadata.len() > 25 * 1024 * 1024 {
+                    return Err(String::from("media file exceeds the 25 MiB limit"));
+                }
+                std::fs::read(&candidate).map_err(|error| format!("media read failed: {error}"))
+            }
+        }
+    }
+
+    fn render_show_image_bytes_gui(
+        ui: &mut egui::Ui,
+        block_id: &str,
+        label: &str,
+        bytes: &[u8],
+    ) -> Result<(), String> {
+        let decoded = image::load_from_memory(bytes)
+            .map_err(|error| format!("image decode failed: {error}"))?;
+        let rgba = decoded.to_rgba8();
+        let (width_u32, height_u32) = rgba.dimensions();
+        let width = usize::try_from(width_u32).unwrap_or(0);
+        let height = usize::try_from(height_u32).unwrap_or(0);
+        if width == 0 || height == 0 {
+            return Err(String::from("image has zero dimensions"));
+        }
+        let color = egui::ColorImage::from_rgba_unmultiplied([width, height], rgba.as_raw());
+        let texture = ui.ctx().load_texture_cached(
+            format!("show-media-{block_id}-{label}"),
+            egui::Id::unique(("show-media", block_id, label)),
+            color,
+            egui::TextureOptions::LINEAR,
+        );
+        let orig_w = f32::from(u16::try_from(width.min(8192)).unwrap_or(8192));
+        let orig_h = f32::from(u16::try_from(height.min(8192)).unwrap_or(8192));
+        let scale = (520.0 / orig_w).min(360.0 / orig_h).min(1.0);
+        let size = egui::vec2((orig_w * scale).max(1.0), (orig_h * scale).max(1.0));
+        ui.image(egui::load::SizedTexture::new(texture.id(), size));
+        Ok(())
+    }
+
+    fn render_show_media_fallback(
+        ui: &mut egui::Ui,
+        fallback: &str,
+        error: &str,
+        theme: &automata_ui::Theme,
+    ) {
+        ui.monospace(fallback);
+        ui.label(
+            RichText::new(format!("Media unavailable: {error}"))
+                .small()
+                .color(tokens::colour(theme, "danger")),
+        );
+    }
+
+    fn render_show_block(&self, ui: &mut egui::Ui, block: &Value, theme: &automata_ui::Theme) {
         let kind = {
             let kind = text(block, "show_kind");
             if kind.is_empty() { "plain" } else { kind }
@@ -5059,6 +5147,26 @@ impl AutomataGui {
                 "{} lines",
                 value.as_str().unwrap_or(fallback).lines().count()
             ),
+            "image" => match automata_ui::show_media::parse_image(value) {
+                Ok(image) => {
+                    let mut detail = image.mime.clone();
+                    if let (Some(width), Some(height)) = (image.width, image.height) {
+                        detail.push_str(&format!(" | {width}x{height}"));
+                    }
+                    detail
+                }
+                Err(_) => String::from("invalid"),
+            },
+            "video" => match automata_ui::show_media::parse_video(value) {
+                Ok(video) => {
+                    let mut detail = video.mime.clone();
+                    if let Some(duration) = video.duration_ms {
+                        detail.push_str(&format!(" | {duration} ms"));
+                    }
+                    detail
+                }
+                Err(_) => String::from("invalid"),
+            },
             _ => String::new(),
         };
         if !to_user {
@@ -5123,13 +5231,98 @@ impl AutomataGui {
                         );
                     }
                     "latex" => {
-                        Self::render_show_code_gui(
-                            ui,
-                            value.as_str().unwrap_or(fallback),
-                            theme,
-                            true,
-                        );
+                        let rendered =
+                            automata_ui::math::render_latex(value.as_str().unwrap_or(fallback));
+                        Self::render_show_code_gui(ui, &rendered, theme, true);
                     }
+                    "image" => match automata_ui::show_media::parse_image(value) {
+                        Ok(image) => match self.show_media_bytes(&image.source) {
+                            Ok(bytes) => {
+                                if Self::render_show_image_bytes_gui(ui, block_id, "image", &bytes)
+                                    .is_err()
+                                {
+                                    Self::render_show_media_fallback(
+                                        ui,
+                                        fallback,
+                                        "image could not be decoded",
+                                        theme,
+                                    );
+                                }
+                                if !image.alt.is_empty() {
+                                    ui.label(RichText::new(&image.alt).small().color(muted));
+                                }
+                                if !image.caption.is_empty() {
+                                    ui.label(&image.caption);
+                                }
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} | {}",
+                                        image.source.label(),
+                                        image.mime
+                                    ))
+                                    .small()
+                                    .color(muted),
+                                );
+                            }
+                            Err(error) => {
+                                Self::render_show_media_fallback(ui, fallback, &error, theme);
+                            }
+                        },
+                        Err(error) => {
+                            Self::render_show_media_fallback(ui, fallback, &error, theme);
+                        }
+                    },
+                    "video" => match automata_ui::show_media::parse_video(value) {
+                        Ok(video) => {
+                            if let Some(poster) = &video.poster {
+                                match self.show_media_bytes(poster) {
+                                    Ok(bytes) => {
+                                        if Self::render_show_image_bytes_gui(
+                                            ui, block_id, "poster", &bytes,
+                                        )
+                                        .is_err()
+                                        {
+                                            ui.label(
+                                                RichText::new("Video poster could not be decoded")
+                                                    .small()
+                                                    .color(muted),
+                                            );
+                                        }
+                                    }
+                                    Err(error) => {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "Video poster unavailable: {error}"
+                                            ))
+                                            .small()
+                                            .color(muted),
+                                        );
+                                    }
+                                }
+                            }
+                            if !video.poster_alt.is_empty() {
+                                ui.label(RichText::new(&video.poster_alt).small().color(muted));
+                            }
+                            if !video.caption.is_empty() {
+                                ui.label(&video.caption);
+                            }
+                            ui.label(
+                                RichText::new(format!("{} | {}", video.source.label(), video.mime))
+                                    .small()
+                                    .color(muted),
+                            );
+                            ui.label(
+                                RichText::new(
+                                    "Use the Web view or an external player for video playback.",
+                                )
+                                .small()
+                                .color(muted),
+                            );
+                        }
+                        Err(error) => {
+                            Self::render_show_media_fallback(ui, fallback, &error, theme);
+                        }
+                    },
                     "diff" => Self::render_show_diff_gui(ui, value, theme),
                     "table" => Self::render_show_table_gui(ui, block_id, value, theme),
                     "tree" => Self::render_show_tree_gui(ui, block_id, value, theme),
@@ -5260,7 +5453,8 @@ impl AutomataGui {
                     }
                     _ => {
                         for line in text(block, "text").lines() {
-                            let line = line.trim();
+                            let rendered = automata_ui::math::render_math_in_text(line);
+                            let line = rendered.trim();
                             if line.is_empty() {
                                 continue;
                             }
@@ -5294,14 +5488,16 @@ impl AutomataGui {
             "closing" => {
                 egui::Frame::group(ui.style()).show(ui, |ui| {
                     for line in text(block, "prose").lines() {
-                        let line = line.trim();
+                        let rendered = automata_ui::math::render_math_in_text(line);
+                        let line = rendered.trim();
                         if !line.is_empty() {
                             ui.label(line.replace("**", "").replace('`', ""));
                         }
                     }
                     ui.label(RichText::new("Closing").small().strong());
                     for line in text(block, "summary").lines() {
-                        let line = line.trim();
+                        let rendered = automata_ui::math::render_math_in_text(line);
+                        let line = rendered.trim();
                         if !line.is_empty() {
                             ui.label(line.replace("**", "").replace('`', ""));
                         }
@@ -5479,7 +5675,7 @@ impl AutomataGui {
                 }
             }
             "show" => {
-                Self::render_show_block(ui, block, theme);
+                self.render_show_block(ui, block, theme);
             }
             _ => {
                 ui.label(text(block, "text"));
@@ -5843,5 +6039,33 @@ line two
             "{bounded_lines}"
         );
         assert!(!bounded_lines.contains('\u{1b}'));
+    }
+
+    #[test]
+    fn show_media_image_decodes_and_parses_with_shared_validator() {
+        let png = gui_base64_decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+        );
+        let decoded = image::load_from_memory(&png).expect("tiny PNG decodes");
+        assert_eq!(decoded.width(), 1);
+        assert_eq!(decoded.height(), 1);
+        let image_show = automata_ui::show_media::parse_image(&serde_json::json!({
+            "attachment": "att-1", "alt": "Tiny", "width": 1, "height": 1,
+            "mime": "image/png"
+        }))
+        .expect("image show parses");
+        assert_eq!(image_show.alt, "Tiny");
+        let video_show = automata_ui::show_media::parse_video(&serde_json::json!({
+            "path": "media/demo.mp4", "duration_ms": 1200,
+            "poster": {"path": "media/poster.png"}
+        }))
+        .expect("video show parses");
+        assert_eq!(video_show.mime, "video/mp4");
+        assert!(
+            automata_ui::show_media::parse_image(&serde_json::json!({
+                "path": "../escape.png"
+            }))
+            .is_err()
+        );
     }
 }

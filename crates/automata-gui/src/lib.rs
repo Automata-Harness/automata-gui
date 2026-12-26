@@ -103,6 +103,8 @@ pub struct AutomataGui {
     rename_draft: String,
     confirm_delete: bool,
     queue_next_round: bool,
+    slash_index: usize,
+    slash_dismissed: bool,
     rewind_dialog: Option<GuiRewind>,
     rewind_restore_workspace: bool,
     goal_objective: String,
@@ -310,7 +312,9 @@ impl AutomataGui {
             question_answer: String::new(),
             rename_draft: String::new(),
             confirm_delete: false,
-            queue_next_round: false,
+            queue_next_round: true,
+            slash_index: 0,
+            slash_dismissed: false,
             rewind_dialog: None,
             rewind_restore_workspace: false,
             goal_objective: String::new(),
@@ -425,7 +429,129 @@ impl AutomataGui {
         }
     }
 
-    fn submit_draft(&mut self) {
+    fn run_gui_slash_action(
+        &mut self,
+        ctx: Option<&egui::Context>,
+        action: &str,
+        args: &str,
+    ) -> bool {
+        match action {
+            "new_session" => {
+                self.act(json!({"type": "new_session"}));
+                true
+            }
+            "search" => {
+                if let Some(ctx) = ctx {
+                    ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique("gui-search")));
+                } else {
+                    self.notice = Some(String::from("Use Ctrl+F to search the transcript"));
+                }
+                true
+            }
+            "help" => {
+                self.help_open = true;
+                true
+            }
+            "harness_pause" => {
+                self.act(json!({"type": "harness_pause"}));
+                true
+            }
+            "harness_resume" => {
+                self.act(json!({"type": "harness_resume"}));
+                true
+            }
+            "stop" => {
+                self.act(json!({"type": "cancel"}));
+                true
+            }
+            "queue_clear" => {
+                self.act(json!({"type": "queue_clear"}));
+                true
+            }
+            "undo_rewind" => {
+                self.act(json!({"type": "rewind_undo"}));
+                true
+            }
+            "goal" => {
+                let argument = args.trim();
+                let mut request = match argument {
+                    "" | "status" => json!({"type": "goal_action", "action": "get"}),
+                    "pause" => json!({"type": "goal_action", "action": "pause"}),
+                    "resume" => json!({"type": "goal_action", "action": "resume"}),
+                    "clear" => json!({"type": "goal_action", "action": "clear"}),
+                    other => {
+                        let mut tokens = None;
+                        let mut turns = None;
+                        let mut words = Vec::new();
+                        let mut index = 0;
+                        let parts: Vec<&str> = other.split_whitespace().collect();
+                        while index < parts.len() {
+                            match parts[index] {
+                                "--tokens" if index + 1 < parts.len() => {
+                                    tokens = parts[index + 1].parse::<u64>().ok();
+                                    index += 2;
+                                }
+                                "--turns" if index + 1 < parts.len() => {
+                                    turns = parts[index + 1].parse::<u32>().ok();
+                                    index += 2;
+                                }
+                                word => {
+                                    words.push(word);
+                                    index += 1;
+                                }
+                            }
+                        }
+                        let objective = words.join(" ");
+                        if objective.is_empty() {
+                            self.error = Some(String::from("a goal objective is required"));
+                            return false;
+                        }
+                        let mut request = json!({
+                            "type": "goal_action", "action": "set", "objective": objective
+                        });
+                        if let Some(tokens) = tokens {
+                            request["tokens"] = json!(tokens);
+                        }
+                        if let Some(turns) = turns {
+                            request["turns"] = json!(turns);
+                        }
+                        request
+                    }
+                };
+                if !request.get("action").is_some_and(Value::is_string) {
+                    request["action"] = json!("get");
+                }
+                self.act(request);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn run_gui_slash_entry(
+        &mut self,
+        ctx: Option<&egui::Context>,
+        snapshot: &Value,
+        entry: &automata_ui::slash::SlashEntry,
+        args: &str,
+    ) -> bool {
+        if let Some(id) = &entry.plugin_id {
+            let context = if args.is_empty() {
+                json!({})
+            } else {
+                json!({"args": args})
+            };
+            self.act(json!({"type": "plugin_command", "id": id, "context": context}));
+            return true;
+        }
+        if let Some(action) = entry.action {
+            return self.run_gui_slash_action(ctx, action, args);
+        }
+        let _ = snapshot;
+        false
+    }
+
+    fn submit_draft(&mut self, ctx: Option<&egui::Context>) {
         let Some(snapshot) = self.snapshot.clone() else {
             return;
         };
@@ -433,81 +559,59 @@ impl AutomataGui {
         if prompt.is_empty() {
             return;
         }
-        let command = snapshot
-            .get("plugin_commands")
-            .and_then(Value::as_array)
-            .and_then(|commands| {
-                commands.iter().find_map(|command| {
-                    let slash_ok = command
-                        .get("contexts")
-                        .and_then(Value::as_array)
-                        .is_some_and(|contexts| {
-                            contexts
-                                .iter()
-                                .any(|context| context.as_str() == Some("slash"))
-                        });
-                    (slash_ok
-                        && command.get("slash").and_then(Value::as_str) == Some(prompt.as_str()))
-                    .then(|| command.get("id").and_then(Value::as_str).map(str::to_owned))
-                    .flatten()
-                })
-            });
-        if let Some(id) = command {
-            self.act(json!({"type": "plugin_command", "id": id}));
-            return;
-        }
-        if let Some(rest) = prompt.strip_prefix("/goal") {
-            let argument = rest.trim();
-            let mut request = match argument {
-                "" | "status" => json!({"type": "goal_action", "action": "get"}),
-                "pause" => json!({"type": "goal_action", "action": "pause"}),
-                "resume" => json!({"type": "goal_action", "action": "resume"}),
-                "clear" => json!({"type": "goal_action", "action": "clear"}),
-                other => {
-                    let mut tokens = None;
-                    let mut turns = None;
-                    let mut words = Vec::new();
-                    let mut index = 0;
-                    let parts: Vec<&str> = other.split_whitespace().collect();
-                    while index < parts.len() {
-                        match parts[index] {
-                            "--tokens" if index + 1 < parts.len() => {
-                                tokens = parts[index + 1].parse::<u64>().ok();
-                                index += 2;
-                            }
-                            "--turns" if index + 1 < parts.len() => {
-                                turns = parts[index + 1].parse::<u32>().ok();
-                                index += 2;
-                            }
-                            word => {
-                                words.push(word);
-                                index += 1;
-                            }
-                        }
-                    }
-                    let objective = words.join(" ");
-                    if objective.is_empty() {
-                        self.error = Some(String::from("a goal objective is required"));
-                        return;
-                    }
-                    let mut request = json!({
-                        "type": "goal_action", "action": "set", "objective": objective
-                    });
-                    if let Some(tokens) = tokens {
-                        request["tokens"] = json!(tokens);
-                    }
-                    if let Some(turns) = turns {
-                        request["turns"] = json!(turns);
-                    }
-                    request
+        if let Some((token, args)) = automata_ui::slash::split_input(&prompt) {
+            if let Some(command) =
+                automata_ui::slash::find_builtin(automata_ui::slash::SlashSurface::Gui, token)
+            {
+                let entry = automata_ui::slash::SlashEntry {
+                    name: command.name.to_owned(),
+                    aliases: command
+                        .aliases
+                        .iter()
+                        .map(|alias| (*alias).to_owned())
+                        .collect(),
+                    description: command.description.to_owned(),
+                    arguments: command.arguments.map(str::to_owned),
+                    action: Some(command.action),
+                    plugin_id: None,
+                };
+                if self.run_gui_slash_entry(ctx, &snapshot, &entry, args) {
+                    self.draft.clear();
+                    self.slash_index = 0;
+                    self.slash_dismissed = false;
+                    return;
                 }
-            };
-            if !request.get("action").is_some_and(Value::is_string) {
-                request["action"] = json!("get");
             }
-            self.draft.clear();
-            self.act(request);
-            return;
+            let plugin = snapshot
+                .get("plugin_commands")
+                .and_then(Value::as_array)
+                .and_then(|commands| {
+                    commands.iter().find_map(|command| {
+                        let slash_ok = command
+                            .get("contexts")
+                            .and_then(Value::as_array)
+                            .is_some_and(|contexts| {
+                                contexts
+                                    .iter()
+                                    .any(|context| context.as_str() == Some("slash"))
+                            });
+                        (slash_ok && command.get("slash").and_then(Value::as_str) == Some(token))
+                            .then(|| command.get("id").and_then(Value::as_str).map(str::to_owned))
+                            .flatten()
+                    })
+                });
+            if let Some(id) = plugin {
+                let context = if args.is_empty() {
+                    json!({})
+                } else {
+                    json!({"args": args})
+                };
+                self.act(json!({"type": "plugin_command", "id": id, "context": context}));
+                self.draft.clear();
+                self.slash_index = 0;
+                self.slash_dismissed = false;
+                return;
+            }
         }
         let mode = if self.queue_next_round {
             "next_round"
@@ -2771,6 +2875,48 @@ impl AutomataGui {
                 }
                 ui.separator();
             }
+            let slash_entries = if self.slash_dismissed {
+                Vec::new()
+            } else {
+                automata_ui::slash::menu_query(&self.draft)
+                    .map(|query| {
+                        automata_ui::slash::menu_entries(
+                            &snapshot,
+                            automata_ui::slash::SlashSurface::Gui,
+                            query,
+                        )
+                    })
+                    .unwrap_or_default()
+            };
+            let mut slash_chosen = None;
+            if !slash_entries.is_empty() {
+                egui::Frame::group(ui.style()).show(ui, |ui| {
+                    ui.label(RichText::new("Commands").small().strong());
+                    let selected = self.slash_index.min(slash_entries.len() - 1);
+                    for (index, entry) in slash_entries.iter().enumerate() {
+                        let mut label = format!("{}  {}", entry.name, entry.description);
+                        if let Some(arguments) = &entry.arguments {
+                            label.push(' ');
+                            label.push_str(arguments);
+                        }
+                        if ui.selectable_label(index == selected, label).clicked() {
+                            slash_chosen = Some(index);
+                        }
+                    }
+                });
+            }
+            if let Some(index) = slash_chosen {
+                let entry = slash_entries[index].clone();
+                if entry.arguments.is_some() {
+                    self.draft = format!("{} ", entry.name);
+                    self.slash_dismissed = true;
+                    self.slash_index = 0;
+                } else {
+                    let _ = self.run_gui_slash_entry(Some(ui.ctx()), &snapshot, &entry, "");
+                    self.draft.clear();
+                    self.slash_index = 0;
+                }
+            }
             ui.horizontal(|ui| {
                 let response = ui.add(
                     egui::TextEdit::multiline(&mut self.draft)
@@ -2778,7 +2924,44 @@ impl AutomataGui {
                         .desired_rows(2)
                         .desired_width(f32::INFINITY),
                 );
-                let enter = response.has_focus()
+                let mut slash_consumed_enter = false;
+                if response.has_focus() && !slash_entries.is_empty() {
+                    let (up, down, tab, esc, enter_key) = ui.input(|input| {
+                        (
+                            input.key_pressed(egui::Key::ArrowUp),
+                            input.key_pressed(egui::Key::ArrowDown),
+                            input.key_pressed(egui::Key::Tab),
+                            input.key_pressed(egui::Key::Escape),
+                            input.key_pressed(egui::Key::Enter) && !input.modifiers.shift,
+                        )
+                    });
+                    let last = slash_entries.len() - 1;
+                    if esc {
+                        self.slash_dismissed = true;
+                    } else if up {
+                        self.slash_index = self.slash_index.saturating_sub(1).min(last);
+                    } else if down {
+                        self.slash_index = (self.slash_index + 1).min(last);
+                    } else if tab {
+                        let entry = slash_entries[self.slash_index.min(last)].clone();
+                        self.draft = format!("{} ", entry.name);
+                        self.slash_dismissed = true;
+                        self.slash_index = 0;
+                    } else if enter_key {
+                        let entry = slash_entries[self.slash_index.min(last)].clone();
+                        if entry.arguments.is_some() {
+                            self.draft = format!("{} ", entry.name);
+                            self.slash_dismissed = true;
+                        } else {
+                            let _ = self.run_gui_slash_entry(Some(ui.ctx()), &snapshot, &entry, "");
+                            self.draft.clear();
+                        }
+                        self.slash_index = 0;
+                        slash_consumed_enter = true;
+                    }
+                }
+                let enter = !slash_consumed_enter
+                    && response.has_focus()
                     && ui.input(|input| {
                         input.key_pressed(egui::Key::Enter) && !input.modifiers.shift
                     });
@@ -2788,7 +2971,7 @@ impl AutomataGui {
                     .clicked()
                     || enter
                 {
-                    self.submit_draft();
+                    self.submit_draft(Some(ui.ctx()));
                 }
             });
             ui.horizontal_wrapped(|ui| {
@@ -3720,7 +3903,7 @@ impl AutomataGui {
             ActionId::NewSession => self.act(json!({"type": "new_session"})),
             ActionId::Cancel => self.act(json!({"type": "cancel"})),
             ActionId::Submit => {
-                self.submit_draft();
+                self.submit_draft(None);
             }
             ActionId::SelectSession => {
                 if let Some(session) = props.get("session").map(Scalar::as_text) {
@@ -5401,6 +5584,24 @@ impl AutomataGui {
                     ui.label(text(block, "text"));
                 });
             }
+            "system" => {
+                let kind = text(block, "system_kind");
+                let title = text(block, "title");
+                let summary = text(block, "summary");
+                let summary = if summary.is_empty() {
+                    text(block, "text").lines().next().unwrap_or("").to_owned()
+                } else {
+                    summary.to_owned()
+                };
+                let heading = if title.is_empty() {
+                    format!("System {kind}  {summary}")
+                } else {
+                    format!("System {kind} {title}  {summary}")
+                };
+                ui.collapsing(heading, |ui| {
+                    ui.label(text(block, "text"));
+                });
+            }
             "thought" => {
                 let preview = text(block, "text").lines().next().unwrap_or("");
                 ui.collapsing(format!("Thought  {preview}"), |ui| {
@@ -5682,7 +5883,9 @@ impl AutomataGui {
             }
         }
         let kind = text(block, "type");
-        if matches!(kind, "user" | "say" | "closing" | "thought") && !text(block, "id").is_empty() {
+        if matches!(kind, "user" | "say" | "closing" | "thought" | "system")
+            && !text(block, "id").is_empty()
+        {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(text(block, "id")).small().weak());
                 if !observer && ui.button("Rewind message").clicked() {

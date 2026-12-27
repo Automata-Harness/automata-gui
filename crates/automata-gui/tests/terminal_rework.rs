@@ -83,15 +83,17 @@ fn make_harness(
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn gui_terminal_rework_tabs_replay_theme_motion_and_sizes() {
     let mut snapshot = terminal_snapshot();
     snapshot["theme"] = json!("ayu-dark");
     let app = AutomataGui::from_snapshot(snapshot);
     let mut harness = make_harness(app, 1280.0, 1600.0, 1.0);
     harness.run_steps(3);
+    harness.get_by_label("Terminals  2").click();
+    harness.run_steps(3);
     for label in [
         "Terminals",
-        "All terminals",
         "Replay & journal",
         "Fork from here",
         "Theme: Ayu Dark",
@@ -104,19 +106,33 @@ fn gui_terminal_rework_tabs_replay_theme_motion_and_sizes() {
     }
     assert!(
         harness
-            .get_all_by_label_contains("main · idle · 2 unread")
+            .get_all_by_label_contains("main | idle | 2 unread")
             .count()
             >= 1,
         "main terminal tab with unread marker"
     );
     assert!(
         harness
-            .get_all_by_label_contains("worker · running")
+            .get_all_by_label_contains("worker | running")
             .count()
             >= 1,
         "worker terminal tab"
     );
-    harness.get_by_label("worker · running").click();
+    assert!(
+        harness.query_by_label_contains("diff note.py").is_none(),
+        "ok terminal run starts collapsed"
+    );
+    harness.get_by_label_contains("run main-run-1").click();
+    harness.run_steps(3);
+    assert!(
+        harness.get_all_by_label_contains("diff note.py").count() >= 1,
+        "expanded terminal run shows semantic cells"
+    );
+    harness
+        .get_all_by_label_contains("worker | running")
+        .next()
+        .expect("worker terminal tab")
+        .click();
     harness.run_steps(5);
     assert!(
         harness.query_by_label_contains("primary python").is_none(),
@@ -130,11 +146,15 @@ fn gui_terminal_rework_tabs_replay_theme_motion_and_sizes() {
         harness.get_all_by_label_contains("worker build").count() >= 1,
         "worker transcript remains"
     );
-    harness.get_by_label("All terminals").click();
-    harness.run();
+    harness
+        .get_all_by_label_contains("main | idle | 2 unread")
+        .next()
+        .expect("main terminal tab")
+        .click();
+    harness.run_steps(3);
     assert!(
         harness.get_all_by_label_contains("primary python").count() >= 1,
-        "all terminals restores transcript"
+        "selecting main restores transcript"
     );
     harness.get_by_label("Review main-run-1").click();
     harness.run();
@@ -189,6 +209,8 @@ fn gui_observer_has_no_mutation_controls_and_error_reconnect_is_visible() {
     let app = AutomataGui::from_snapshot(snapshot);
     let mut harness = make_harness(app, 1280.0, 800.0, 1.0);
     harness.run_steps(3);
+    harness.get_by_label("Terminals  2").click();
+    harness.run_steps(3);
     for label in [
         "Read-only observer",
         "Observer view · read-only transcript · input disabled",
@@ -221,7 +243,7 @@ fn gui_observer_has_no_mutation_controls_and_error_reconnect_is_visible() {
     }
     assert!(
         harness
-            .get_all_by_label_contains("main · idle · 2 unread")
+            .get_all_by_label_contains("main | idle | 2 unread")
             .count()
             >= 1,
         "observer terminal tabs remain visible"

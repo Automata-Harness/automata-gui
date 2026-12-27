@@ -124,6 +124,9 @@ pub struct AutomataGui {
     reduced_motion: bool,
     poll_backend: bool,
     document_read_only: bool,
+    expanded_cells: std::collections::BTreeSet<String>,
+    collapsed_cells: std::collections::BTreeSet<String>,
+    cell_session: Option<String>,
 }
 
 fn gui_style_name(snapshot: &Value) -> &str {
@@ -131,6 +134,173 @@ fn gui_style_name(snapshot: &Value) -> &str {
         .get("style")
         .and_then(Value::as_str)
         .unwrap_or("loom")
+}
+
+fn gui_cell_key(block: &Value) -> String {
+    let id = text(block, "id");
+    if !id.is_empty() {
+        format!("id:{id}")
+    } else {
+        format!(
+            "cell:{}",
+            block.get("n").and_then(Value::as_u64).unwrap_or(0)
+        )
+    }
+}
+
+fn gui_run_key(terminal_id: &str, run_id: &str) -> String {
+    format!("run:{terminal_id}:{run_id}")
+}
+
+fn gui_cell_default_open(block: &Value) -> bool {
+    text(block, "state") == "error"
+}
+
+fn gui_cell_summary(block: &Value) -> String {
+    let mut parts = Vec::new();
+    let stdout_lines = text(block, "stdout").trim_end().lines().count();
+    if stdout_lines > 0 {
+        parts.push(format!(
+            "{stdout_lines} stdout {}",
+            if stdout_lines == 1 { "line" } else { "lines" }
+        ));
+    }
+    if !text(block, "result").trim().is_empty() {
+        parts.push(String::from("result"));
+    }
+    if !text(block, "traceback").trim().is_empty() {
+        parts.push(String::from("traceback"));
+    }
+    let annotations = block
+        .get("annotations")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    if annotations > 0 {
+        parts.push(format!(
+            "{annotations} {}",
+            if annotations == 1 {
+                "annotation"
+            } else {
+                "annotations"
+            }
+        ));
+    }
+    parts.join(" | ")
+}
+
+fn gui_cell_live_tail(block: &Value) -> String {
+    let lines: Vec<&str> = text(block, "stdout")
+        .trim_end()
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    let start = lines.len().saturating_sub(3);
+    lines[start..].join("\n")
+}
+
+fn gui_run_summary(events: &[Value]) -> String {
+    let mut output_lines = 0usize;
+    let mut semantic_count = 0usize;
+    let mut has_exception = false;
+    for event in events {
+        let kind = event.get("kind").and_then(Value::as_str).unwrap_or("");
+        let payload = event.get("payload").unwrap_or(&Value::Null);
+        match kind {
+            "output_delta" => {
+                output_lines += payload
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .map_or(0, |text| text.lines().count());
+            }
+            "semantic_cell" => semantic_count += 1,
+            "run_finished" => {
+                if payload
+                    .get("exception")
+                    .and_then(Value::as_str)
+                    .is_some_and(|value| !value.trim().is_empty())
+                {
+                    has_exception = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut parts = Vec::new();
+    if output_lines > 0 {
+        parts.push(format!(
+            "{output_lines} stdout {}",
+            if output_lines == 1 { "line" } else { "lines" }
+        ));
+    }
+    if semantic_count > 0 {
+        parts.push(format!("{semantic_count} semantic"));
+    }
+    if has_exception {
+        parts.push(String::from("exception"));
+    }
+    parts.join(" | ")
+}
+
+fn gui_snapshot_cell_states(snapshot: &Value) -> Vec<(String, bool)> {
+    let mut states = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut push = |key: String, default_open: bool| {
+        if seen.insert(key.clone()) {
+            states.push((key, default_open));
+        }
+    };
+    if let Some(blocks) = snapshot.get("transcript").and_then(Value::as_array) {
+        for block in blocks {
+            if text(block, "type") == "cell" {
+                push(gui_cell_key(block), gui_cell_default_open(block));
+            }
+        }
+    }
+    if let Some(terminals) = snapshot.get("terminals").and_then(Value::as_array) {
+        for terminal in terminals {
+            let terminal_id = terminal.get("id").and_then(Value::as_str).unwrap_or("main");
+            let mut order: Vec<String> = Vec::new();
+            let mut run_states: std::collections::BTreeMap<String, String> =
+                std::collections::BTreeMap::new();
+            for event in terminal
+                .get("events")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                let kind = event.get("kind").and_then(Value::as_str).unwrap_or("");
+                let payload = event.get("payload").unwrap_or(&Value::Null);
+                let run_id = payload
+                    .get("run_id")
+                    .and_then(Value::as_str)
+                    .or_else(|| event.get("run_id").and_then(Value::as_str));
+                if let Some(run_id) = run_id {
+                    if !run_states.contains_key(run_id) {
+                        order.push(run_id.to_owned());
+                        run_states.insert(run_id.to_owned(), String::from("running"));
+                    }
+                    if kind == "run_finished" {
+                        let state = payload
+                            .get("run_state")
+                            .and_then(Value::as_str)
+                            .unwrap_or("ok");
+                        run_states.insert(run_id.to_owned(), state.to_owned());
+                    } else if kind == "run_started" {
+                        let state = payload
+                            .get("state")
+                            .and_then(Value::as_str)
+                            .unwrap_or("running");
+                        run_states.insert(run_id.to_owned(), state.to_owned());
+                    }
+                }
+            }
+            for run_id in order {
+                let state = run_states.get(&run_id).map_or("running", String::as_str);
+                push(gui_run_key(terminal_id, &run_id), state == "error");
+            }
+        }
+    }
+    states
 }
 
 fn gui_style_choices(snapshot: &Value) -> Vec<(String, String)> {
@@ -293,6 +463,12 @@ impl AutomataGui {
         }
         let reduced_motion =
             std::env::var("AUTOMATA_REDUCED_MOTION").is_ok_and(|value| value == "1");
+        let cell_session = snapshot
+            .as_ref()
+            .and_then(|value| value.get("session"))
+            .and_then(|session| session.get("id"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
         Self {
             client,
             snapshot,
@@ -334,6 +510,9 @@ impl AutomataGui {
             reduced_motion,
             poll_backend: true,
             document_read_only: false,
+            expanded_cells: std::collections::BTreeSet::new(),
+            collapsed_cells: std::collections::BTreeSet::new(),
+            cell_session,
         }
     }
 
@@ -344,10 +523,65 @@ impl AutomataGui {
         let client = BackendClient::parse("http://127.0.0.1:9").expect("loopback URL");
         let mut app = Self::new(client);
         app.snapshot = Some(snapshot);
+        app.sync_cell_session();
         app.error = None;
         app.retry_action = None;
         app.poll_backend = false;
         app
+    }
+
+    fn sync_cell_session(&mut self) {
+        let next = self
+            .snapshot
+            .as_ref()
+            .and_then(|value| value.get("session"))
+            .and_then(|session| session.get("id"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        if self.cell_session != next {
+            self.expanded_cells.clear();
+            self.collapsed_cells.clear();
+            self.cell_session = next;
+        }
+    }
+
+    fn cell_is_expanded(&self, key: &str, default_open: bool) -> bool {
+        if self.expanded_cells.contains(key) {
+            true
+        } else if self.collapsed_cells.contains(key) {
+            false
+        } else {
+            default_open
+        }
+    }
+
+    fn toggle_cell(&mut self, key: &str, default_open: bool) {
+        if self.cell_is_expanded(key, default_open) {
+            self.expanded_cells.remove(key);
+            self.collapsed_cells.insert(key.to_owned());
+        } else {
+            self.collapsed_cells.remove(key);
+            self.expanded_cells.insert(key.to_owned());
+        }
+    }
+
+    fn toggle_all_cells(&mut self, snapshot: &Value) {
+        let states = gui_snapshot_cell_states(snapshot);
+        if states.is_empty() {
+            return;
+        }
+        let all_open = states
+            .iter()
+            .all(|(key, default_open)| self.cell_is_expanded(key, *default_open));
+        for (key, _) in states {
+            if all_open {
+                self.expanded_cells.remove(&key);
+                self.collapsed_cells.insert(key);
+            } else {
+                self.collapsed_cells.remove(&key);
+                self.expanded_cells.insert(key);
+            }
+        }
     }
 
     fn refresh(&mut self) {
@@ -355,6 +589,7 @@ impl AutomataGui {
             Ok(mut snapshot) => {
                 apply_gui_env_overrides(&mut snapshot);
                 self.snapshot = Some(snapshot);
+                self.sync_cell_session();
                 self.error = None;
                 self.notice = None;
             }
@@ -372,6 +607,7 @@ impl AutomataGui {
                     .unwrap_or_default();
                 if value.get("epoch").is_some() {
                     self.snapshot = Some(value);
+                    self.sync_cell_session();
                     self.error = None;
                     self.notice = None;
                     if matches!(
@@ -647,6 +883,7 @@ impl AutomataGui {
             Ok(value) => {
                 if value.get("epoch").is_some() {
                     self.snapshot = Some(value.clone());
+                    self.sync_cell_session();
                     self.error = None;
                 }
                 if let Some(text) = value
@@ -1426,7 +1663,7 @@ fn gui_terminal_switcher_line(snapshot: &Value) -> Option<String> {
             .and_then(Value::as_str)
             .unwrap_or("idle");
         let unread = terminal.get("unread").and_then(Value::as_u64).unwrap_or(0);
-        let marker = if index == 0 { "▸ " } else { "" };
+        let marker = if index == 0 { "> " } else { "" };
         let mut part = format!("{marker}[{id}] {state}");
         if unread > 0 {
             part.push_str(&format!(" {unread} unread"));
@@ -3122,8 +3359,18 @@ impl AutomataGui {
                 .get("hidden_transcript")
                 .and_then(Value::as_array)
                 .map_or(0, Vec::len);
+            let cell_states = gui_snapshot_cell_states(&snapshot);
+            let all_cells_open = cell_states
+                .iter()
+                .all(|(key, default_open)| self.cell_is_expanded(key, *default_open));
+            let cell_toggle_label = if all_cells_open {
+                "Collapse all cells"
+            } else {
+                "Expand all cells"
+            };
             let mut clear_search = false;
             let mut undo_rewind = false;
+            let mut toggle_cells = false;
             ui.horizontal_wrapped(|ui| {
                 ui.label("Search transcript");
                 ui.add(
@@ -3155,12 +3402,18 @@ impl AutomataGui {
                         undo_rewind = true;
                     }
                 }
+                if !cell_states.is_empty() && ui.button(cell_toggle_label).clicked() {
+                    toggle_cells = true;
+                }
             });
             if clear_search {
                 self.search_query.clear();
             }
             if undo_rewind {
                 self.act(json!({"type": "rewind_undo"}));
+            }
+            if toggle_cells {
+                self.toggle_all_cells(&snapshot);
             }
             let query = self.search_query.trim().to_lowercase();
             let has_terminals = snapshot
@@ -3436,6 +3689,7 @@ impl AutomataGui {
                     ui.label("Esc - Close overlay");
                     ui.label("F1 - Open help");
                     ui.label("Alt-1..7 - Switch view tabs");
+                    ui.label("Cell headers - Fold or reveal REPL cell output");
                     ui.label(
                         "Terminal tabs - Select a terminal pane; Replay & journal Review/Fork",
                     );
@@ -4277,6 +4531,20 @@ impl AutomataGui {
                 );
             }
         });
+        let cell_states = gui_snapshot_cell_states(snapshot);
+        if !cell_states.is_empty() {
+            let all_open = cell_states
+                .iter()
+                .all(|(key, default_open)| self.cell_is_expanded(key, *default_open));
+            let label = if all_open {
+                "Collapse all cells"
+            } else {
+                "Expand all cells"
+            };
+            if ui.button(label).clicked() {
+                self.toggle_all_cells(snapshot);
+            }
+        }
         let terminals = gui_ordered_terminals(snapshot);
         if terminals.is_empty() {
             ui.label("No terminals recorded for this session.");
@@ -4390,6 +4658,12 @@ impl AutomataGui {
                             .color(tokens::colour(theme, "warning")),
                     );
                 }
+                let runs: std::collections::BTreeMap<String, GuiReplayRun> =
+                    gui_replay_runs(snapshot)
+                        .into_iter()
+                        .filter(|run| run.terminal_id == selected_id)
+                        .map(|run| (run.run_id.clone(), run))
+                        .collect();
                 let mut lines = terminal_transcript_lines(snapshot, Some(&selected_id));
                 if lines
                     .first()
@@ -4410,13 +4684,89 @@ impl AutomataGui {
                 {
                     lines.remove(0);
                 }
+                let mut preamble: Vec<String> = Vec::new();
+                let mut segments: Vec<(String, Vec<String>)> = Vec::new();
+                let mut current: Option<(String, Vec<String>)> = None;
+                for line in lines {
+                    if let Some(rest) = line.trim_start().strip_prefix("── run ") {
+                        if let Some((run_id, run_lines)) = current.take() {
+                            segments.push((run_id, run_lines));
+                        }
+                        let run_id = rest.trim_end_matches(" ──").trim().to_owned();
+                        current = Some((run_id, Vec::new()));
+                    } else if let Some((_, run_lines)) = current.as_mut() {
+                        run_lines.push(line);
+                    } else {
+                        preamble.push(line);
+                    }
+                }
+                if let Some((run_id, run_lines)) = current.take() {
+                    segments.push((run_id, run_lines));
+                }
                 ui.add_space(4.0);
                 egui::ScrollArea::vertical()
                     .id_salt(("gui-terminal-pane", selected_id.clone()))
                     .max_height(360.0)
                     .show(ui, |ui| {
-                        for line in &lines {
-                            ui.monospace(line);
+                        for line in &preamble {
+                            if !line.trim().is_empty() {
+                                ui.monospace(line);
+                            }
+                        }
+                        for (run_id, run_lines) in &segments {
+                            let run = runs.get(run_id);
+                            let state = run.map_or("running", |run| run.state.as_str());
+                            let default_open = state == "error";
+                            let key = gui_run_key(&selected_id, run_id);
+                            let expanded = self.cell_is_expanded(&key, default_open);
+                            let summary =
+                                run.map_or_else(String::new, |run| gui_run_summary(&run.events));
+                            let marker = if expanded { "v" } else { ">" };
+                            let header = if summary.is_empty() {
+                                format!("{marker} run {run_id} | {state}")
+                            } else {
+                                format!("{marker} run {run_id} | {state} | {summary}")
+                            };
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .button(RichText::new(header).monospace().small())
+                                    .clicked()
+                                {
+                                    self.toggle_cell(&key, default_open);
+                                }
+                                if let Some(run) = run {
+                                    if let Some(index) = run.cell_index {
+                                        ui.label(
+                                            RichText::new(format!("cell {index}")).small().weak(),
+                                        );
+                                        if state == "ok"
+                                            && !observer
+                                            && ui.button("Rerun").clicked()
+                                        {
+                                            self.act(serde_json::json!({
+                                                "type": "rerun",
+                                                "cell": index
+                                            }));
+                                        }
+                                    }
+                                }
+                            });
+                            if expanded {
+                                for line in run_lines {
+                                    if !line.trim().is_empty() {
+                                        ui.monospace(line);
+                                    }
+                                }
+                            } else if state == "running" {
+                                let non_empty: Vec<&String> = run_lines
+                                    .iter()
+                                    .filter(|line| !line.trim().is_empty())
+                                    .collect();
+                                let start = non_empty.len().saturating_sub(3);
+                                for line in &non_empty[start..] {
+                                    ui.label(RichText::new(*line).monospace().small().weak());
+                                }
+                            }
                         }
                     });
             });
@@ -5248,7 +5598,6 @@ impl AutomataGui {
             .and_then(Value::as_array)
             .map(|items| items.iter().filter_map(Value::as_str).collect())
             .unwrap_or_default();
-        let to_user = targets.is_empty() || targets.contains(&"user");
         let to_context = targets.contains(&"context");
         let value = block.get("value").unwrap_or(&Value::Null);
         let fallback = text(block, "fallback");
@@ -5352,20 +5701,6 @@ impl AutomataGui {
             },
             _ => String::new(),
         };
-        if !to_user {
-            if to_context {
-                egui::CollapsingHeader::new(format!(
-                    "context [{label}] | {kind} | {} chars{}",
-                    fallback.chars().count(),
-                    if keep { " | keep" } else { "" }
-                ))
-                .default_open(false)
-                .show(ui, |ui| {
-                    ui.monospace(fallback);
-                });
-            }
-            return;
-        }
         egui::Frame::group(ui.style())
             .fill(surface)
             .stroke(egui::Stroke::new(1.0, border))
@@ -5550,15 +5885,16 @@ impl AutomataGui {
                 }
                 if to_context {
                     ui.add_space(4.0);
-                    egui::CollapsingHeader::new(format!(
-                        "context [{label}] | {kind} | {} chars{}",
-                        fallback.chars().count(),
-                        if keep { " | keep" } else { "" }
-                    ))
-                    .default_open(false)
-                    .show(ui, |ui| {
-                        ui.monospace(fallback);
-                    });
+                    ui.label(
+                        RichText::new(format!(
+                            "context [{label}] | {kind} | {} chars{}",
+                            fallback.chars().count(),
+                            if keep { " | keep" } else { "" }
+                        ))
+                        .monospace()
+                        .small()
+                        .color(muted),
+                    );
                 }
             });
     }
@@ -5729,19 +6065,44 @@ impl AutomataGui {
             "cell" => {
                 let n = block.get("n").and_then(Value::as_u64).unwrap_or(0);
                 let state = text(block, "state");
-                let label = match state {
+                let key = gui_cell_key(block);
+                let default_open = gui_cell_default_open(block);
+                let expanded = self.cell_is_expanded(&key, default_open);
+                let state_label = match state {
                     "error" => "FAILED",
                     "cancelled" => "CANCELLED",
                     "running" => "RUNNING",
                     _ => "DONE",
                 };
+                let summary = gui_cell_summary(block);
+                let annotations: Vec<&str> = block
+                    .get("annotations")
+                    .and_then(Value::as_array)
+                    .map(|items| items.iter().filter_map(Value::as_str).collect())
+                    .unwrap_or_default();
+                let has_body = !text(block, "code").is_empty()
+                    || !text(block, "stdout").is_empty()
+                    || !text(block, "result").is_empty()
+                    || !text(block, "traceback").is_empty()
+                    || !annotations.is_empty();
+                let marker = if expanded { "v" } else { ">" };
+                let header_text = if summary.is_empty() {
+                    format!("{marker} REPL cell {n} | {state_label}")
+                } else {
+                    format!("{marker} REPL cell {n} | {state_label} | {summary}")
+                };
                 egui::Frame::group(ui.style()).show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(format!("REPL cell {n} | {label}"))
-                                .monospace()
-                                .small(),
-                        );
+                        if has_body {
+                            if ui
+                                .button(RichText::new(header_text.clone()).monospace().small())
+                                .clicked()
+                            {
+                                self.toggle_cell(&key, default_open);
+                            }
+                        } else {
+                            ui.label(RichText::new(header_text).monospace().small());
+                        }
                         if let Some(of) = block.get("rerun_of").and_then(Value::as_u64) {
                             ui.label(RichText::new(format!("rerun of cell {of}")).small().weak());
                         }
@@ -5749,20 +6110,31 @@ impl AutomataGui {
                             self.act(serde_json::json!({"type": "rerun", "cell": n}));
                         }
                     });
-                    ui.monospace(text(block, "code"));
-                    if !text(block, "stdout").is_empty() {
-                        ui.separator();
-                        ui.monospace(text(block, "stdout").trim_end());
-                    }
-                    if !text(block, "result").is_empty() {
-                        ui.label(
-                            RichText::new(format!("=> {}", text(block, "result"))).monospace(),
-                        );
-                    }
-                    if !text(block, "traceback").is_empty() {
-                        ui.collapsing("Traceback", |ui| {
+                    if expanded {
+                        ui.monospace(text(block, "code"));
+                        if !text(block, "stdout").is_empty() {
+                            ui.separator();
+                            ui.monospace(text(block, "stdout").trim_end());
+                        }
+                        if !text(block, "result").is_empty() {
+                            ui.label(
+                                RichText::new(format!("=> {}", text(block, "result"))).monospace(),
+                            );
+                        }
+                        if !annotations.is_empty() {
+                            ui.label(
+                                RichText::new(format!("annotations: {}", annotations.join(", ")))
+                                    .small()
+                                    .weak(),
+                            );
+                        }
+                        if !text(block, "traceback").is_empty() {
+                            ui.separator();
                             ui.monospace(text(block, "traceback"));
-                        });
+                        }
+                    } else if state == "running" && !text(block, "stdout").trim().is_empty() {
+                        ui.label(RichText::new("Live output").small().weak());
+                        ui.monospace(gui_cell_live_tail(block));
                     }
                 });
             }
@@ -5942,10 +6314,11 @@ pub fn resolve_ui_document(
 #[cfg(test)]
 mod tests {
     use super::{
-        document_role_colour, gui_attachment_preview, gui_base64_decode, gui_base64_encode,
-        gui_block_matches, gui_draft_attachment_ids, gui_remove_attachment_mention,
-        gui_style_choices, gui_style_theme, plugin_security_labels, terminal_view_lines, text,
-        tokens,
+        AutomataGui, document_role_colour, gui_attachment_preview, gui_base64_decode,
+        gui_base64_encode, gui_block_matches, gui_cell_default_open, gui_cell_key,
+        gui_cell_summary, gui_draft_attachment_ids, gui_remove_attachment_mention,
+        gui_snapshot_cell_states, gui_style_choices, gui_style_theme, plugin_security_labels,
+        terminal_view_lines, text, tokens,
     };
     use eframe::egui::{Color32, Visuals};
     use serde_json::json;
@@ -6270,5 +6643,68 @@ line two
             }))
             .is_err()
         );
+    }
+
+    #[test]
+    fn cell_keys_summaries_and_snapshot_states_cover_cells_and_runs() {
+        let ok_cell = json!({
+            "type": "cell", "id": "cell-1", "n": 1, "state": "ok",
+            "code": "print(1)", "stdout": "1\n2\n", "result": "2",
+            "annotations": ["a"]
+        });
+        assert_eq!(gui_cell_key(&ok_cell), "id:cell-1");
+        assert!(!gui_cell_default_open(&ok_cell));
+        let summary = gui_cell_summary(&ok_cell);
+        assert!(summary.contains("2 stdout lines"), "{summary}");
+        assert!(summary.contains("result"), "{summary}");
+        assert!(summary.contains("1 annotation"), "{summary}");
+        let failed = json!({"type": "cell", "n": 4, "state": "error", "traceback": "boom"});
+        assert_eq!(gui_cell_key(&failed), "cell:4");
+        assert!(gui_cell_default_open(&failed));
+        let snapshot = json!({
+            "transcript": [ok_cell, failed],
+            "terminals": [{
+                "id": "main",
+                "events": [
+                    {"kind": "run_started", "payload": {"run_id": "run-ok", "state": "running"}},
+                    {"kind": "run_finished", "payload": {"run_id": "run-ok", "run_state": "ok"}},
+                    {"kind": "run_started", "payload": {"run_id": "run-bad", "state": "running"}},
+                    {"kind": "run_finished", "payload": {"run_id": "run-bad", "run_state": "error"}}
+                ]
+            }]
+        });
+        let states = gui_snapshot_cell_states(&snapshot);
+        assert!(states.contains(&(String::from("id:cell-1"), false)));
+        assert!(states.contains(&(String::from("cell:4"), true)));
+        assert!(states.contains(&(String::from("run:main:run-ok"), false)));
+        assert!(states.contains(&(String::from("run:main:run-bad"), true)));
+    }
+
+    #[test]
+    fn cell_toggles_reset_on_session_switch() {
+        let snapshot = json!({
+            "session": {"id": "s1"},
+            "transcript": [
+                {"type": "cell", "id": "cell-1", "n": 1, "state": "ok", "code": "a = 1"},
+                {"type": "cell", "id": "cell-2", "n": 2, "state": "error", "code": "boom()", "traceback": "bad"}
+            ]
+        });
+        let mut app = AutomataGui::from_snapshot(snapshot.clone());
+        app.toggle_cell("id:cell-1", false);
+        assert!(app.cell_is_expanded("id:cell-1", false));
+        app.toggle_cell("id:cell-2", true);
+        assert!(!app.cell_is_expanded("id:cell-2", true));
+        app.toggle_all_cells(&snapshot);
+        assert!(app.cell_is_expanded("id:cell-1", false));
+        assert!(app.cell_is_expanded("id:cell-2", true));
+        app.toggle_all_cells(&snapshot);
+        assert!(!app.cell_is_expanded("id:cell-1", false));
+        assert!(!app.cell_is_expanded("id:cell-2", true));
+        app.toggle_cell("id:cell-1", false);
+        assert!(app.cell_is_expanded("id:cell-1", false));
+        app.snapshot = Some(json!({"session": {"id": "s2"}, "transcript": []}));
+        app.sync_cell_session();
+        assert!(app.expanded_cells.is_empty());
+        assert!(app.collapsed_cells.is_empty());
     }
 }

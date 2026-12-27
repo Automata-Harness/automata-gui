@@ -117,6 +117,8 @@ fn shared_region_document_covers_every_region_and_overlay_changes_gui_resolution
         .with_size(egui::vec2(1280.0, 800.0))
         .build_ui_state(|ui, app| app.ui_contents(ui), app);
     harness.run_steps(3);
+    harness.get_by_label_contains("Workspace panels").click();
+    harness.run_steps(3);
     for index in 0..DISPLAYED_REGIONS.len() {
         let marker = format!("GUIREGION{index}");
         assert!(

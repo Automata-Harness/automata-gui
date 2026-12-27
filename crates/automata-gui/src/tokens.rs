@@ -29,6 +29,36 @@ pub fn theme_from_snapshot(snapshot: &Value) -> Theme {
     theme_from_name(name)
 }
 
+/// Derive the Pulse palette from the paired signal theme.
+#[must_use]
+pub fn pulse_theme(theme: &Theme) -> Theme {
+    let mut pulse = theme.clone();
+    pulse.name = String::from("pulse");
+    pulse.label = String::from("Pulse");
+    pulse.description =
+        String::from("Black chassis, cyan accent and magenta pulse on the signal base");
+    pulse.dark = true;
+    pulse.tokens.bg = String::from("#020203");
+    pulse.tokens.surface = String::from("#09090b");
+    pulse.tokens.surface_raised = String::from("#101013");
+    pulse.tokens.text = String::from("#ededef");
+    pulse.tokens.muted = String::from("#a0a0a8");
+    pulse.tokens.faint = String::from("#6c6c74");
+    pulse.tokens.accent = String::from("#5ad8e6");
+    pulse.tokens.success = String::from("#3ecf8e");
+    pulse.tokens.warning = String::from("#f5a524");
+    pulse.tokens.danger = String::from("#ff6166");
+    pulse.tokens.border = String::from("#1c1d23");
+    pulse.tokens.diff_add = String::from("#3ecf8e");
+    pulse.tokens.diff_remove = String::from("#ff6166");
+    pulse.tokens.selection = String::from("#242031");
+    pulse.tokens.focus = String::from("#5ad8e6");
+    pulse.tokens.link = String::from("#f068c8");
+    pulse.syntax = automata_ui::SyntaxTokens::from_tokens(&pulse.tokens);
+    pulse.syntax_styles.clear();
+    pulse
+}
+
 /// Bundled default theme (Ayu Dark).
 #[must_use]
 pub fn default_theme() -> Theme {

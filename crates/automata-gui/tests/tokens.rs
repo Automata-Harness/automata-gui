@@ -131,3 +131,21 @@ fn gui_primitives_match_shared_token_snapshot() {
         assert_eq!(tokens::motion_ms(MotionSpeed::Normal, true), 0);
     }
 }
+
+#[test]
+fn pulse_theme_derives_black_chassis_and_cyan_magenta_accent() {
+    let catalog = ThemeCatalog::bundled();
+    let signal = catalog.get("signal").expect("signal theme");
+    let pulse = tokens::pulse_theme(signal);
+    assert_eq!(pulse.name, "pulse");
+    assert_eq!(pulse.label, "Pulse");
+    assert!(pulse.dark);
+    assert_eq!(pulse.tokens.bg, "#020203");
+    assert_eq!(pulse.tokens.surface, "#09090b");
+    assert_eq!(pulse.tokens.accent, "#5ad8e6");
+    assert_eq!(pulse.tokens.link, "#f068c8");
+    assert_eq!(pulse.tokens.success, "#3ecf8e");
+    assert!(pulse.tokens.validate().is_ok());
+    assert_eq!(pulse.syntax.keyword, pulse.tokens.accent);
+    assert_eq!(pulse.syntax.function, pulse.tokens.link);
+}

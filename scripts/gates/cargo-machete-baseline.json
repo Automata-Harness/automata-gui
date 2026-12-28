@@ -1,0 +1,8 @@
+{
+  "crates": [
+    {
+      "package_name": "automata-gui",
+      "unused": ["serde"]
+    }
+  ]
+}

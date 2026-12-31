@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use automata_gui::{resolve_ui_document, ui_document_capabilities};
-use automata_ui::document::{ResolvedNode, UiSurface, fixtures};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
+use replen_gui::{resolve_ui_document, ui_document_capabilities};
+use replen_ui::document::{ResolvedNode, UiSurface, fixtures};
 use serde_json::{Value, json};
 
 fn walk_node(node: &ResolvedNode, ids: &mut Vec<String>) {
@@ -19,7 +19,7 @@ fn walk_node(node: &ResolvedNode, ids: &mut Vec<String>) {
 
 fn snapshot() -> Value {
     json!({
-        "workspace": {"name": "automata", "path": "/workspace/automata"},
+        "workspace": {"name": "replen", "path": "/workspace/replen"},
         "sessions": [
             {"id": "a", "title": "First", "active": false},
             {"id": "b", "title": "Review", "active": true}
@@ -61,7 +61,7 @@ fn shared_ui_document_capabilities_and_fallback_for_gui() -> Result<(), Box<dyn 
     let tabs = resolve_ui_document(fixtures::SESSION_TABS, &snapshot())?;
     assert!(!tabs.has_fallback());
     assert_eq!(tabs.root.id(), "workspace.tabs");
-    assert_eq!(tabs.root.kind(), automata_ui::document::Intrinsic::TabStrip);
+    assert_eq!(tabs.root.kind(), replen_ui::document::Intrinsic::TabStrip);
 
     let error = resolve_ui_document(fixtures::INVALID_UNKNOWN_FIELD, &snapshot())
         .err()
@@ -73,7 +73,7 @@ fn shared_ui_document_capabilities_and_fallback_for_gui() -> Result<(), Box<dyn 
 #[test]
 fn shared_region_document_covers_every_region_and_overlay_changes_gui_resolution()
 -> Result<(), Box<dyn std::error::Error>> {
-    use automata_ui::regions::{DISPLAYED_REGIONS, merge_overlay, overlay_from_nodes};
+    use replen_ui::regions::{DISPLAYED_REGIONS, merge_overlay, overlay_from_nodes};
 
     let resolved = resolve_ui_document(fixtures::REGIONS, &snapshot())?;
     assert_eq!(resolved.fallback_count(), 0);
@@ -105,17 +105,17 @@ fn shared_region_document_covers_every_region_and_overlay_changes_gui_resolution
     let merged = merge_overlay(&overlay)?;
     let mut snapshot = snapshot();
     snapshot["ui_document"] = serde_json::to_value(&merged.document)?;
-    let rendered = automata_gui::resolve_snapshot_ui_document(&snapshot)?;
+    let rendered = replen_gui::resolve_snapshot_ui_document(&snapshot)?;
     let mut rendered_ids = Vec::new();
     walk_node(&rendered.root, &mut rendered_ids);
     for (index, spec) in DISPLAYED_REGIONS.iter().enumerate() {
         assert!(rendered_ids.iter().any(|id| id == spec.id), "{}", spec.id);
         let marker = format!("GUIREGION{index}");
-        let text = automata_ui::regions::resolved_text_map(&rendered);
+        let text = replen_ui::regions::resolved_text_map(&rendered);
         assert_eq!(text.get(spec.id).map(String::as_str), Some(marker.as_str()));
     }
     assert!(rendered_ids.iter().any(|id| id == "plugin.gui_extra"));
-    let app = automata_gui::AutomataGui::from_snapshot(snapshot)?;
+    let app = replen_gui::ReplenGui::from_snapshot(snapshot)?;
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1280.0, 800.0))
         .build_ui_state(|ui, app| app.ui_contents(ui), app);

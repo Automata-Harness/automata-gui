@@ -408,754 +408,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
-name = "automata-addons"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=b2d431cdc689743b08dce16a8e7aa489168de678#b2d431cdc689743b08dce16a8e7aa489168de678"
-dependencies = [
- "automata-core",
- "automata-errors",
- "serde",
- "toml 0.9.12+spec-1.1.0",
-]
-
-[[package]]
-name = "automata-agent"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=b2d431cdc689743b08dce16a8e7aa489168de678#b2d431cdc689743b08dce16a8e7aa489168de678"
-dependencies = [
- "automata-budget",
- "automata-context",
- "automata-core",
- "automata-errors",
- "automata-provider",
- "automata-secrets",
- "serde_json",
-]
-
-[[package]]
-name = "automata-agent-skills"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=b2d431cdc689743b08dce16a8e7aa489168de678#b2d431cdc689743b08dce16a8e7aa489168de678"
-dependencies = [
- "automata-core",
- "serde_yaml",
-]
-
-[[package]]
-name = "automata-bridge"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=b2d431cdc689743b08dce16a8e7aa489168de678#b2d431cdc689743b08dce16a8e7aa489168de678"
-dependencies = [
- "automata-core",
- "automata-embed",
- "automata-errors",
- "automata-kernel",
- "automata-labels",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "automata-budget"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=b2d431cdc689743b08dce16a8e7aa489168de678#b2d431cdc689743b08dce16a8e7aa489168de678"
-dependencies = [
- "automata-core",
- "automata-errors",
- "serde",
-]
-
-[[package]]
-name = "automata-canvas"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=b2d431cdc689743b08dce16a8e7aa489168de678#b2d431cdc689743b08dce16a8e7aa489168de678"
-dependencies = [
- "automata-core",
- "automata-graph",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "automata-cli"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-daemon.git?rev=138b3d4a3b9fc259bc7c509301cb97759c0f4867#138b3d4a3b9fc259bc7c509301cb97759c0f4867"
-dependencies = [
- "automata-addons",
- "automata-agent",
- "automata-agent-skills",
- "automata-bridge",
- "automata-budget",
- "automata-canvas",
- "automata-client",
- "automata-config",
- "automata-core",
- "automata-coverage",
- "automata-errors",
- "automata-evals",
- "automata-events",
- "automata-graph",
- "automata-index",
- "automata-kernel",
- "automata-knowledge",
- "automata-labels",
- "automata-lsp",
- "automata-mcp",
- "automata-net",
- "automata-permissions",
- "automata-plan",
- "automata-plugins",
- "automata-proto",
- "automata-provider",
- "automata-repl-mcp",
- "automata-repl-tools",
- "automata-routing",
- "automata-sandbox",
- "automata-secrets",
- "automata-session",
- "automata-skills",
- "automata-store",
- "automata-telemetry",
- "automata-tools",
- "automata-ui",
- "automata-vault",
- "automata-vault-tools",
- "automata-workflow-host",
- "automata-workspace",
- "base64 0.22.1",
- "blake3",
- "nix",
- "serde",
- "serde_json",
- "toml 0.9.12+spec-1.1.0",
-]
-
-[[package]]
-name = "automata-client"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=b2d431cdc689743b08dce16a8e7aa489168de678#b2d431cdc689743b08dce16a8e7aa489168de678"
-dependencies = [
- "automata-config",
- "automata-core",
- "automata-proto",
- "nix",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "automata-config"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=b2d431cdc689743b08dce16a8e7aa489168de678#b2d431cdc689743b08dce16a8e7aa489168de678"
-dependencies = [
- "automata-core",
- "automata-errors",
- "automata-permissions",
- "blake3",
- "notify",
- "notify-debouncer-full",
- "serde",
- "serde_json",
- "toml 0.9.12+spec-1.1.0",
- "toml_edit",
-]
-
-[[package]]
-name = "automata-context"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=b2d431cdc689743b08dce16a8e7aa489168de678#b2d431cdc689743b08dce16a8e7aa489168de678"
-dependencies = [
- "automata-core",
- "automata-errors",
- "automata-provider",
- "sha2",
-]
-
-[[package]]
-name = "automata-core"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=b2d431cdc689743b08dce16a8e7aa489168de678#b2d431cdc689743b08dce16a8e7aa489168de678"
-dependencies = [
- "serde",
-]
-
-[[package]]
-name = "automata-coverage"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=b2d431cdc689743b08dce16a8e7aa489168de678#b2d431cdc689743b08dce16a8e7aa489168de678"
-dependencies = [
- "automata-core",
- "automata-errors",
- "automata-graph",
- "automata-plan",
- "automata-vault",
- "blake3",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "automata-decide"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=b2d431cdc689743b08dce16a8e7aa489168de678#b2d431cdc689743b08dce16a8e7aa489168de678"
-dependencies = [
- "automata-core",
- "automata-errors",
- "automata-policy",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "automata-embed"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=b2d431cdc689743b08dce16a8e7aa489168de678#b2d431cdc689743b08dce16a8e7aa489168de678"
-dependencies = [
- "automata-core",
- "automata-errors",
-]
-
-[[package]]
-name = "automata-errors"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=b2d431cdc689743b08dce16a8e7aa489168de678#b2d431cdc689743b08dce16a8e7aa489168de678"
-dependencies = [
- "automata-core",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "automata-evals"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=b2d431cdc689743b08dce16a8e7aa489168de678#b2d431cdc689743b08dce16a8e7aa489168de678"
-dependencies = [
- "automata-agent",
- "automata-budget",
- "automata-core",
- "automata-errors",
- "automata-provider",
- "serde_json",
-]
-
-[[package]]
-name = "automata-events"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=b2d431cdc689743b08dce16a8e7aa489168de678#b2d431cdc689743b08dce16a8e7aa489168de678"
-dependencies = [
- "automata-core",
- "serde",
-]
-
-[[package]]
-name = "automata-extract"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=b2d431cdc689743b08dce16a8e7aa489168de678#b2d431cdc689743b08dce16a8e7aa489168de678"
-dependencies = [
- "automata-core",
- "automata-errors",
- "automata-graph",
- "tree-sitter",
- "tree-sitter-bash",
- "tree-sitter-cpp",
- "tree-sitter-glsl",
- "tree-sitter-json",
- "tree-sitter-luau",
- "tree-sitter-python",
- "tree-sitter-rust",
- "tree-sitter-typescript",
-]
-
-[[package]]
-name = "automata-graph"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=b2d431cdc689743b08dce16a8e7aa489168de678#b2d431cdc689743b08dce16a8e7aa489168de678"
-dependencies = [
- "automata-core",
- "automata-errors",
- "automata-plan",
- "rusqlite",
- "serde",
-]
-
-[[package]]
-name = "automata-gui"
-version = "0.1.0"
-dependencies = [
- "automata-ui",
- "automata-web",
- "eframe",
- "egui",
- "egui_kittest",
- "image",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "automata-index"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=b2d431cdc689743b08dce16a8e7aa489168de678#b2d431cdc689743b08dce16a8e7aa489168de678"
-dependencies = [
- "automata-core",
- "automata-errors",
- "automata-extract",
- "automata-graph",
- "automata-workspace",
- "blake3",
- "ignore",
- "notify",
- "notify-debouncer-full",
-]
-
-[[package]]
-name = "automata-kernel"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=b2d431cdc689743b08dce16a8e7aa489168de678#b2d431cdc689743b08dce16a8e7aa489168de678"
-dependencies = [
- "automata-core",
- "automata-errors",
- "nix",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "automata-knowledge"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=b2d431cdc689743b08dce16a8e7aa489168de678#b2d431cdc689743b08dce16a8e7aa489168de678"
-dependencies = [
- "automata-bridge",
- "automata-core",
- "automata-errors",
- "automata-graph",
- "automata-index",
- "automata-kernel",
- "automata-labels",
- "automata-permissions",
- "automata-vault",
- "automata-workspace",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "automata-labels"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=b2d431cdc689743b08dce16a8e7aa489168de678#b2d431cdc689743b08dce16a8e7aa489168de678"
-dependencies = [
- "automata-core",
- "automata-embed",
- "automata-errors",
- "automata-graph",
- "serde",
-]
-
-[[package]]
-name = "automata-lsp"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=b2d431cdc689743b08dce16a8e7aa489168de678#b2d431cdc689743b08dce16a8e7aa489168de678"
-dependencies = [
- "automata-bridge",
- "automata-config",
- "automata-core",
- "automata-errors",
- "automata-kernel",
- "serde",
- "serde_json",
- "toml 0.9.12+spec-1.1.0",
-]
-
-[[package]]
-name = "automata-mcp"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=b2d431cdc689743b08dce16a8e7aa489168de678#b2d431cdc689743b08dce16a8e7aa489168de678"
-dependencies = [
- "automata-core",
- "automata-errors",
- "automata-net",
- "automata-permissions",
- "automata-sandbox",
- "automata-secrets",
- "nix",
- "serde",
- "serde_json",
- "zeroize",
-]
-
-[[package]]
-name = "automata-net"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=b2d431cdc689743b08dce16a8e7aa489168de678#b2d431cdc689743b08dce16a8e7aa489168de678"
-dependencies = [
- "automata-core",
- "automata-errors",
- "automata-permissions",
- "automata-secrets",
- "nix",
- "reqwest",
- "serde",
- "serde_json",
- "toml 0.9.12+spec-1.1.0",
- "url",
-]
-
-[[package]]
-name = "automata-orchestrator"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=b2d431cdc689743b08dce16a8e7aa489168de678#b2d431cdc689743b08dce16a8e7aa489168de678"
-dependencies = [
- "automata-core",
- "automata-decide",
- "automata-errors",
- "automata-plan",
-]
-
-[[package]]
-name = "automata-permissions"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=b2d431cdc689743b08dce16a8e7aa489168de678#b2d431cdc689743b08dce16a8e7aa489168de678"
-dependencies = [
- "automata-core",
- "automata-errors",
- "serde",
-]
-
-[[package]]
-name = "automata-plan"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=b2d431cdc689743b08dce16a8e7aa489168de678#b2d431cdc689743b08dce16a8e7aa489168de678"
-dependencies = [
- "automata-core",
- "automata-errors",
- "serde",
- "toml 0.9.12+spec-1.1.0",
-]
-
-[[package]]
-name = "automata-plugins"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=b2d431cdc689743b08dce16a8e7aa489168de678#b2d431cdc689743b08dce16a8e7aa489168de678"
-dependencies = [
- "automata-config",
- "automata-core",
- "automata-sandbox",
- "blake3",
- "nix",
- "ring",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "toml 0.9.12+spec-1.1.0",
-]
-
-[[package]]
-name = "automata-policy"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=b2d431cdc689743b08dce16a8e7aa489168de678#b2d431cdc689743b08dce16a8e7aa489168de678"
-dependencies = [
- "automata-core",
- "serde",
-]
-
-[[package]]
-name = "automata-proto"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=b2d431cdc689743b08dce16a8e7aa489168de678#b2d431cdc689743b08dce16a8e7aa489168de678"
-dependencies = [
- "automata-core",
- "automata-errors",
- "base64 0.22.1",
- "blake3",
- "ring",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "automata-provider"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=b2d431cdc689743b08dce16a8e7aa489168de678#b2d431cdc689743b08dce16a8e7aa489168de678"
-dependencies = [
- "automata-core",
- "automata-errors",
- "automata-net",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "automata-questions"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=b2d431cdc689743b08dce16a8e7aa489168de678#b2d431cdc689743b08dce16a8e7aa489168de678"
-dependencies = [
- "automata-core",
- "automata-errors",
- "automata-roles",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "automata-repl-mcp"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=b2d431cdc689743b08dce16a8e7aa489168de678#b2d431cdc689743b08dce16a8e7aa489168de678"
-dependencies = [
- "automata-core",
- "serde",
- "toml 0.9.12+spec-1.1.0",
-]
-
-[[package]]
-name = "automata-repl-tools"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=b2d431cdc689743b08dce16a8e7aa489168de678#b2d431cdc689743b08dce16a8e7aa489168de678"
-dependencies = [
- "automata-core",
- "serde",
- "serde_json",
- "toml 0.9.12+spec-1.1.0",
-]
-
-[[package]]
-name = "automata-roles"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=b2d431cdc689743b08dce16a8e7aa489168de678#b2d431cdc689743b08dce16a8e7aa489168de678"
-dependencies = [
- "automata-core",
- "automata-errors",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "automata-routing"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=b2d431cdc689743b08dce16a8e7aa489168de678#b2d431cdc689743b08dce16a8e7aa489168de678"
-dependencies = [
- "automata-budget",
- "automata-config",
- "automata-core",
- "automata-errors",
- "automata-provider",
- "serde",
-]
-
-[[package]]
-name = "automata-sandbox"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=b2d431cdc689743b08dce16a8e7aa489168de678#b2d431cdc689743b08dce16a8e7aa489168de678"
-dependencies = [
- "automata-core",
- "automata-errors",
- "serde",
-]
-
-[[package]]
-name = "automata-secrets"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=b2d431cdc689743b08dce16a8e7aa489168de678#b2d431cdc689743b08dce16a8e7aa489168de678"
-dependencies = [
- "automata-core",
- "automata-errors",
- "base64 0.22.1",
- "getrandom 0.3.4",
- "secrecy",
- "serde_json",
- "sha2",
- "zeroize",
-]
-
-[[package]]
-name = "automata-session"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=b2d431cdc689743b08dce16a8e7aa489168de678#b2d431cdc689743b08dce16a8e7aa489168de678"
-dependencies = [
- "automata-core",
- "automata-events",
- "automata-store",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "automata-shell"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=b2d431cdc689743b08dce16a8e7aa489168de678#b2d431cdc689743b08dce16a8e7aa489168de678"
-dependencies = [
- "automata-core",
- "automata-errors",
- "tree-sitter",
- "tree-sitter-bash",
-]
-
-[[package]]
-name = "automata-skills"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=b2d431cdc689743b08dce16a8e7aa489168de678#b2d431cdc689743b08dce16a8e7aa489168de678"
-dependencies = [
- "automata-core",
- "automata-errors",
- "automata-events",
- "blake3",
- "serde",
- "toml 0.9.12+spec-1.1.0",
- "tree-sitter",
- "tree-sitter-python",
-]
-
-[[package]]
-name = "automata-store"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=b2d431cdc689743b08dce16a8e7aa489168de678#b2d431cdc689743b08dce16a8e7aa489168de678"
-dependencies = [
- "automata-core",
- "automata-errors",
- "automata-events",
- "rusqlite",
- "serde",
-]
-
-[[package]]
-name = "automata-telemetry"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=b2d431cdc689743b08dce16a8e7aa489168de678#b2d431cdc689743b08dce16a8e7aa489168de678"
-dependencies = [
- "automata-core",
- "automata-events",
-]
-
-[[package]]
-name = "automata-tools"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=b2d431cdc689743b08dce16a8e7aa489168de678#b2d431cdc689743b08dce16a8e7aa489168de678"
-dependencies = [
- "ast-grep-core",
- "automata-bridge",
- "automata-core",
- "automata-errors",
- "automata-extract",
- "automata-kernel",
- "automata-lsp",
- "automata-mcp",
- "automata-net",
- "automata-permissions",
- "automata-secrets",
- "automata-shell",
- "automata-workspace",
- "blake3",
- "gix",
- "grep-matcher",
- "grep-regex",
- "grep-searcher",
- "ignore",
- "serde",
- "serde_json",
- "tree-sitter",
- "tree-sitter-bash",
- "tree-sitter-cpp",
- "tree-sitter-json",
- "tree-sitter-python",
- "tree-sitter-rust",
- "tree-sitter-typescript",
-]
-
-[[package]]
-name = "automata-ui"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=b2d431cdc689743b08dce16a8e7aa489168de678#b2d431cdc689743b08dce16a8e7aa489168de678"
-dependencies = [
- "automata-core",
- "pulldown-cmark",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "unicode-segmentation",
-]
-
-[[package]]
-name = "automata-vault"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=b2d431cdc689743b08dce16a8e7aa489168de678#b2d431cdc689743b08dce16a8e7aa489168de678"
-dependencies = [
- "automata-core",
- "automata-errors",
- "automata-graph",
- "automata-labels",
- "automata-permissions",
- "serde",
-]
-
-[[package]]
-name = "automata-vault-tools"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=b2d431cdc689743b08dce16a8e7aa489168de678#b2d431cdc689743b08dce16a8e7aa489168de678"
-dependencies = [
- "automata-bridge",
- "automata-kernel",
- "automata-permissions",
- "automata-vault",
- "serde_json",
-]
-
-[[package]]
-name = "automata-web"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-daemon.git?rev=138b3d4a3b9fc259bc7c509301cb97759c0f4867#138b3d4a3b9fc259bc7c509301cb97759c0f4867"
-dependencies = [
- "automata-cli",
- "automata-config",
- "automata-core",
- "automata-net",
- "automata-plugins",
- "automata-proto",
- "automata-provider",
- "automata-repl-mcp",
- "automata-repl-tools",
- "automata-secrets",
- "automata-session",
- "automata-ui",
- "axum",
- "blake3",
- "futures-util",
- "getrandom 0.3.4",
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "automata-workflow-host"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=b2d431cdc689743b08dce16a8e7aa489168de678#b2d431cdc689743b08dce16a8e7aa489168de678"
-dependencies = [
- "automata-agent",
- "automata-budget",
- "automata-config",
- "automata-core",
- "automata-kernel",
- "automata-orchestrator",
- "automata-plan",
- "automata-proto",
- "automata-provider",
- "automata-questions",
- "automata-roles",
- "nix",
-]
-
-[[package]]
-name = "automata-workspace"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=b2d431cdc689743b08dce16a8e7aa489168de678#b2d431cdc689743b08dce16a8e7aa489168de678"
-dependencies = [
- "automata-core",
- "automata-errors",
- "serde",
- "toml 0.9.12+spec-1.1.0",
-]
-
-[[package]]
 name = "axum"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5086,6 +4338,702 @@ name = "renderdoc-sys"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
+
+[[package]]
+name = "replen-addons"
+version = "0.1.0"
+dependencies = [
+ "replen-core",
+ "replen-errors",
+ "serde",
+ "toml 0.9.12+spec-1.1.0",
+]
+
+[[package]]
+name = "replen-agent"
+version = "0.1.0"
+dependencies = [
+ "replen-budget",
+ "replen-context",
+ "replen-core",
+ "replen-errors",
+ "replen-provider",
+ "replen-secrets",
+ "serde_json",
+]
+
+[[package]]
+name = "replen-agent-skills"
+version = "0.1.0"
+dependencies = [
+ "replen-core",
+ "serde_yaml",
+]
+
+[[package]]
+name = "replen-bridge"
+version = "0.1.0"
+dependencies = [
+ "replen-core",
+ "replen-embed",
+ "replen-errors",
+ "replen-kernel",
+ "replen-labels",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "replen-budget"
+version = "0.1.0"
+dependencies = [
+ "replen-core",
+ "replen-errors",
+ "serde",
+]
+
+[[package]]
+name = "replen-canvas"
+version = "0.1.0"
+dependencies = [
+ "replen-core",
+ "replen-graph",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "replen-cli"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "blake3",
+ "nix",
+ "replen-addons",
+ "replen-agent",
+ "replen-agent-skills",
+ "replen-bridge",
+ "replen-budget",
+ "replen-canvas",
+ "replen-client",
+ "replen-config",
+ "replen-core",
+ "replen-coverage",
+ "replen-errors",
+ "replen-evals",
+ "replen-events",
+ "replen-graph",
+ "replen-index",
+ "replen-kernel",
+ "replen-knowledge",
+ "replen-labels",
+ "replen-lsp",
+ "replen-mcp",
+ "replen-net",
+ "replen-permissions",
+ "replen-plan",
+ "replen-plugins",
+ "replen-proto",
+ "replen-provider",
+ "replen-repl-mcp",
+ "replen-repl-tools",
+ "replen-routing",
+ "replen-sandbox",
+ "replen-secrets",
+ "replen-session",
+ "replen-skills",
+ "replen-store",
+ "replen-telemetry",
+ "replen-tools",
+ "replen-ui",
+ "replen-vault",
+ "replen-vault-tools",
+ "replen-workflow-host",
+ "replen-workspace",
+ "serde",
+ "serde_json",
+ "toml 0.9.12+spec-1.1.0",
+]
+
+[[package]]
+name = "replen-client"
+version = "0.1.0"
+dependencies = [
+ "nix",
+ "replen-config",
+ "replen-core",
+ "replen-proto",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "replen-config"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "notify",
+ "notify-debouncer-full",
+ "replen-core",
+ "replen-errors",
+ "replen-permissions",
+ "serde",
+ "serde_json",
+ "toml 0.9.12+spec-1.1.0",
+ "toml_edit",
+]
+
+[[package]]
+name = "replen-context"
+version = "0.1.0"
+dependencies = [
+ "replen-core",
+ "replen-errors",
+ "replen-provider",
+ "sha2",
+]
+
+[[package]]
+name = "replen-core"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "replen-coverage"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "replen-core",
+ "replen-errors",
+ "replen-graph",
+ "replen-plan",
+ "replen-vault",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "replen-decide"
+version = "0.1.0"
+dependencies = [
+ "replen-core",
+ "replen-errors",
+ "replen-policy",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "replen-embed"
+version = "0.1.0"
+dependencies = [
+ "replen-core",
+ "replen-errors",
+]
+
+[[package]]
+name = "replen-errors"
+version = "0.1.0"
+dependencies = [
+ "replen-core",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "replen-evals"
+version = "0.1.0"
+dependencies = [
+ "replen-agent",
+ "replen-budget",
+ "replen-core",
+ "replen-errors",
+ "replen-provider",
+ "serde_json",
+]
+
+[[package]]
+name = "replen-events"
+version = "0.1.0"
+dependencies = [
+ "replen-core",
+ "serde",
+]
+
+[[package]]
+name = "replen-extract"
+version = "0.1.0"
+dependencies = [
+ "replen-core",
+ "replen-errors",
+ "replen-graph",
+ "tree-sitter",
+ "tree-sitter-bash",
+ "tree-sitter-cpp",
+ "tree-sitter-glsl",
+ "tree-sitter-json",
+ "tree-sitter-luau",
+ "tree-sitter-python",
+ "tree-sitter-rust",
+ "tree-sitter-typescript",
+]
+
+[[package]]
+name = "replen-graph"
+version = "0.1.0"
+dependencies = [
+ "replen-core",
+ "replen-errors",
+ "replen-plan",
+ "rusqlite",
+ "serde",
+]
+
+[[package]]
+name = "replen-gui"
+version = "0.1.0"
+dependencies = [
+ "eframe",
+ "egui",
+ "egui_kittest",
+ "image",
+ "replen-ui",
+ "replen-web",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "replen-index"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "ignore",
+ "notify",
+ "notify-debouncer-full",
+ "replen-core",
+ "replen-errors",
+ "replen-extract",
+ "replen-graph",
+ "replen-workspace",
+]
+
+[[package]]
+name = "replen-kernel"
+version = "0.1.0"
+dependencies = [
+ "nix",
+ "replen-core",
+ "replen-errors",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "replen-knowledge"
+version = "0.1.0"
+dependencies = [
+ "replen-bridge",
+ "replen-core",
+ "replen-errors",
+ "replen-graph",
+ "replen-index",
+ "replen-kernel",
+ "replen-labels",
+ "replen-permissions",
+ "replen-vault",
+ "replen-workspace",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "replen-labels"
+version = "0.1.0"
+dependencies = [
+ "replen-core",
+ "replen-embed",
+ "replen-errors",
+ "replen-graph",
+ "serde",
+]
+
+[[package]]
+name = "replen-lsp"
+version = "0.1.0"
+dependencies = [
+ "replen-bridge",
+ "replen-config",
+ "replen-core",
+ "replen-errors",
+ "replen-kernel",
+ "serde",
+ "serde_json",
+ "toml 0.9.12+spec-1.1.0",
+]
+
+[[package]]
+name = "replen-mcp"
+version = "0.1.0"
+dependencies = [
+ "nix",
+ "replen-core",
+ "replen-errors",
+ "replen-net",
+ "replen-permissions",
+ "replen-sandbox",
+ "replen-secrets",
+ "serde",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
+name = "replen-net"
+version = "0.1.0"
+dependencies = [
+ "nix",
+ "replen-core",
+ "replen-errors",
+ "replen-permissions",
+ "replen-secrets",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "toml 0.9.12+spec-1.1.0",
+ "url",
+]
+
+[[package]]
+name = "replen-orchestrator"
+version = "0.1.0"
+dependencies = [
+ "replen-core",
+ "replen-decide",
+ "replen-errors",
+ "replen-plan",
+]
+
+[[package]]
+name = "replen-permissions"
+version = "0.1.0"
+dependencies = [
+ "replen-core",
+ "replen-errors",
+ "serde",
+]
+
+[[package]]
+name = "replen-plan"
+version = "0.1.0"
+dependencies = [
+ "replen-core",
+ "replen-errors",
+ "serde",
+ "toml 0.9.12+spec-1.1.0",
+]
+
+[[package]]
+name = "replen-plugins"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "nix",
+ "replen-config",
+ "replen-core",
+ "replen-sandbox",
+ "ring",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "toml 0.9.12+spec-1.1.0",
+]
+
+[[package]]
+name = "replen-policy"
+version = "0.1.0"
+dependencies = [
+ "replen-core",
+ "serde",
+]
+
+[[package]]
+name = "replen-proto"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "blake3",
+ "replen-core",
+ "replen-errors",
+ "ring",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "replen-provider"
+version = "0.1.0"
+dependencies = [
+ "replen-core",
+ "replen-errors",
+ "replen-net",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "replen-questions"
+version = "0.1.0"
+dependencies = [
+ "replen-core",
+ "replen-errors",
+ "replen-roles",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "replen-repl-mcp"
+version = "0.1.0"
+dependencies = [
+ "replen-core",
+ "serde",
+ "toml 0.9.12+spec-1.1.0",
+]
+
+[[package]]
+name = "replen-repl-tools"
+version = "0.1.0"
+dependencies = [
+ "replen-core",
+ "serde",
+ "serde_json",
+ "toml 0.9.12+spec-1.1.0",
+]
+
+[[package]]
+name = "replen-roles"
+version = "0.1.0"
+dependencies = [
+ "replen-core",
+ "replen-errors",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "replen-routing"
+version = "0.1.0"
+dependencies = [
+ "replen-budget",
+ "replen-config",
+ "replen-core",
+ "replen-errors",
+ "replen-provider",
+ "serde",
+]
+
+[[package]]
+name = "replen-sandbox"
+version = "0.1.0"
+dependencies = [
+ "replen-core",
+ "replen-errors",
+ "serde",
+]
+
+[[package]]
+name = "replen-secrets"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "getrandom 0.3.4",
+ "replen-core",
+ "replen-errors",
+ "secrecy",
+ "serde_json",
+ "sha2",
+ "zeroize",
+]
+
+[[package]]
+name = "replen-session"
+version = "0.1.0"
+dependencies = [
+ "replen-core",
+ "replen-events",
+ "replen-store",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "replen-shell"
+version = "0.1.0"
+dependencies = [
+ "replen-core",
+ "replen-errors",
+ "tree-sitter",
+ "tree-sitter-bash",
+]
+
+[[package]]
+name = "replen-skills"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "replen-core",
+ "replen-errors",
+ "replen-events",
+ "serde",
+ "toml 0.9.12+spec-1.1.0",
+ "tree-sitter",
+ "tree-sitter-python",
+]
+
+[[package]]
+name = "replen-store"
+version = "0.1.0"
+dependencies = [
+ "replen-core",
+ "replen-errors",
+ "replen-events",
+ "rusqlite",
+ "serde",
+]
+
+[[package]]
+name = "replen-telemetry"
+version = "0.1.0"
+dependencies = [
+ "replen-core",
+ "replen-events",
+]
+
+[[package]]
+name = "replen-tools"
+version = "0.1.0"
+dependencies = [
+ "ast-grep-core",
+ "blake3",
+ "gix",
+ "grep-matcher",
+ "grep-regex",
+ "grep-searcher",
+ "ignore",
+ "replen-bridge",
+ "replen-core",
+ "replen-errors",
+ "replen-extract",
+ "replen-kernel",
+ "replen-lsp",
+ "replen-mcp",
+ "replen-net",
+ "replen-permissions",
+ "replen-secrets",
+ "replen-shell",
+ "replen-workspace",
+ "serde",
+ "serde_json",
+ "tree-sitter",
+ "tree-sitter-bash",
+ "tree-sitter-cpp",
+ "tree-sitter-json",
+ "tree-sitter-python",
+ "tree-sitter-rust",
+ "tree-sitter-typescript",
+]
+
+[[package]]
+name = "replen-ui"
+version = "0.1.0"
+dependencies = [
+ "pulldown-cmark",
+ "replen-core",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "unicode-segmentation",
+]
+
+[[package]]
+name = "replen-vault"
+version = "0.1.0"
+dependencies = [
+ "replen-core",
+ "replen-errors",
+ "replen-graph",
+ "replen-labels",
+ "replen-permissions",
+ "serde",
+]
+
+[[package]]
+name = "replen-vault-tools"
+version = "0.1.0"
+dependencies = [
+ "replen-bridge",
+ "replen-kernel",
+ "replen-permissions",
+ "replen-vault",
+ "serde_json",
+]
+
+[[package]]
+name = "replen-web"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "blake3",
+ "futures-util",
+ "getrandom 0.3.4",
+ "replen-cli",
+ "replen-config",
+ "replen-core",
+ "replen-net",
+ "replen-plugins",
+ "replen-proto",
+ "replen-provider",
+ "replen-repl-mcp",
+ "replen-repl-tools",
+ "replen-secrets",
+ "replen-session",
+ "replen-ui",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "replen-workflow-host"
+version = "0.1.0"
+dependencies = [
+ "nix",
+ "replen-agent",
+ "replen-budget",
+ "replen-config",
+ "replen-core",
+ "replen-kernel",
+ "replen-orchestrator",
+ "replen-plan",
+ "replen-proto",
+ "replen-provider",
+ "replen-questions",
+ "replen-roles",
+]
+
+[[package]]
+name = "replen-workspace"
+version = "0.1.0"
+dependencies = [
+ "replen-core",
+ "replen-errors",
+ "serde",
+ "toml 0.9.12+spec-1.1.0",
+]
 
 [[package]]
 name = "reqwest"

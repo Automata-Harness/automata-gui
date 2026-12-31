@@ -2,7 +2,7 @@ use std::process::ExitCode;
 
 use std::path::PathBuf;
 
-use automata_ui::server::{BackendOptions, ensure_backend, resolved_workspace};
+use replen_ui::server::{BackendOptions, ensure_backend, resolved_workspace};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -33,12 +33,12 @@ fn main() -> ExitCode {
             "--no-start" => no_start = true,
             "--help" | "-h" => {
                 println!(
-                    "usage: automata-gui [--backend URL] [--workspace DIR] [--port N] [--state-dir DIR] [--no-start]"
+                    "usage: replen-gui [--backend URL] [--workspace DIR] [--port N] [--state-dir DIR] [--no-start]"
                 );
                 return ExitCode::SUCCESS;
             }
             other => {
-                eprintln!("automata-gui: unknown argument `{other}`");
+                eprintln!("replen-gui: unknown argument `{other}`");
                 return ExitCode::from(2);
             }
         }
@@ -74,14 +74,14 @@ fn main() -> ExitCode {
             client.with_surface("gui")
         }
         Err(error) => {
-            eprintln!("automata-gui: {error}");
+            eprintln!("replen-gui: {error}");
             return ExitCode::FAILURE;
         }
     };
-    match automata_gui::run(client) {
+    match replen_gui::run(client) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("automata-gui: {error}");
+            eprintln!("replen-gui: {error}");
             ExitCode::FAILURE
         }
     }

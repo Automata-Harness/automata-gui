@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-#![allow(clippy::expect_used)]
 
 use automata_gui::tokens;
 use automata_ui::ThemeCatalog;

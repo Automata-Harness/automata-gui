@@ -10,8 +10,7 @@ fn snapshot_with_pane(pane: serde_json::Value) -> serde_json::Value {
     snapshot
 }
 
-fn open_plugins(snapshot: serde_json::Value) -> Harness<'static, AutomataGui> {
-    let app = AutomataGui::from_snapshot(snapshot);
+fn open_plugins(app: AutomataGui) -> Harness<'static, AutomataGui> {
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1280.0, 800.0))
         .build_ui_state(|ui, app| app.ui_contents(ui), app);
@@ -37,7 +36,7 @@ fn custom_pane_canvas_and_scene_render_in_gui_plugins_tab() {
             "render": {"kind": "canvas", "width": 8, "height": 2, "rows": ["  ▃  ▅  ", "▁██▁██▁ "]}
         }
     }));
-    let harness = open_plugins(snapshot);
+    let harness = open_plugins(AutomataGui::from_snapshot(snapshot).expect("offline backend"));
     assert!(harness.get_all_by_label_contains("Activity chart").count() >= 1);
     assert!(harness.get_all_by_label_contains("▁██▁██▁").count() >= 1);
     assert!(harness.get_all_by_label_contains("focus").count() >= 1);
@@ -57,7 +56,7 @@ fn custom_pane_canvas_and_scene_render_in_gui_plugins_tab() {
             ]}
         }
     }));
-    let harness = open_plugins(snapshot);
+    let harness = open_plugins(AutomataGui::from_snapshot(snapshot).expect("offline backend"));
     assert!(harness.get_all_by_label_contains("Scene pane").count() >= 1);
     assert!(harness.get_all_by_label_contains("75% chart").count() >= 1);
 }
@@ -74,7 +73,7 @@ fn custom_pane_invalid_or_unsupported_html_falls_back_without_script_content() {
             "render": {"kind": "html", "html": "<div>safe web only</div>"}
         }
     }));
-    let harness = open_plugins(unsupported);
+    let harness = open_plugins(AutomataGui::from_snapshot(unsupported).expect("offline backend"));
     assert!(
         harness
             .get_all_by_label_contains("Diagram fallback")
@@ -94,7 +93,7 @@ fn custom_pane_invalid_or_unsupported_html_falls_back_without_script_content() {
             "render": {"kind": "html", "html": "<script>alert(1)</script>"}
         }
     }));
-    let harness = open_plugins(hostile);
+    let harness = open_plugins(AutomataGui::from_snapshot(hostile).expect("offline backend"));
     assert!(
         harness
             .get_all_by_label_contains("Custom pane unavailable: pane.forbidden_html")
@@ -113,7 +112,7 @@ fn custom_pane_invalid_or_unsupported_html_falls_back_without_script_content() {
             "render": {"kind": "canvas", "width": 64, "height": 24, "rows": ["x".repeat(65)]}
         }
     }));
-    let harness = open_plugins(oversized);
+    let harness = open_plugins(AutomataGui::from_snapshot(oversized).expect("offline backend"));
     assert!(
         harness
             .get_all_by_label_contains("Custom pane unavailable: pane.oversized")

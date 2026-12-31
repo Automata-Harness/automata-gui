@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 #![recursion_limit = "256"]
-#![allow(clippy::expect_used)]
 
 use automata_gui::AutomataGui;
 use egui_kittest::{Harness, kittest::Queryable};
@@ -83,11 +82,10 @@ fn make_harness(
 }
 
 #[test]
-#[allow(clippy::too_many_lines)]
 fn gui_terminal_rework_tabs_replay_theme_motion_and_sizes() {
     let mut snapshot = terminal_snapshot();
     snapshot["theme"] = json!("ayu-dark");
-    let app = AutomataGui::from_snapshot(snapshot);
+    let app = AutomataGui::from_snapshot(snapshot).expect("offline backend");
     let mut harness = make_harness(app, 1280.0, 1600.0, 1.0);
     harness.run_steps(3);
     harness.get_by_label("Terminals  2").click();
@@ -179,13 +177,17 @@ fn gui_terminal_rework_tabs_replay_theme_motion_and_sizes() {
     );
     harness.get_by_label("Reduce motion").click();
     harness.run();
+}
+
+#[test]
+fn gui_terminal_rework_keeps_controls_at_small_sizes() {
     for (width, height, ppp) in [
         (1024.0, 700.0, 1.0),
         (800.0, 600.0, 1.0),
         (1280.0, 800.0, 1.5),
     ] {
         let mut small = make_harness(
-            AutomataGui::from_snapshot(terminal_snapshot()),
+            AutomataGui::from_snapshot(terminal_snapshot()).expect("offline backend"),
             width,
             height,
             ppp,
@@ -206,7 +208,7 @@ fn gui_observer_has_no_mutation_controls_and_error_reconnect_is_visible() {
     snapshot["read_only"] = json!(true);
     snapshot["observer"] = json!(true);
     snapshot["error"] = json!("Connection lost: cached snapshot");
-    let app = AutomataGui::from_snapshot(snapshot);
+    let app = AutomataGui::from_snapshot(snapshot).expect("offline backend");
     let mut harness = make_harness(app, 1280.0, 800.0, 1.0);
     harness.run_steps(3);
     harness.get_by_label("Terminals  2").click();

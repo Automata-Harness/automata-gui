@@ -10,7 +10,7 @@ fn shared_document_region_maps_tabs_hover_and_fallback_in_egui() {
     let resolved = resolve_snapshot_ui_document(&snapshot).expect("resolve shared document");
     assert_eq!(resolved.surface, UiSurface::Gui);
     assert_eq!(resolved.fallback_count(), 1);
-    let app = AutomataGui::from_snapshot(snapshot);
+    let app = AutomataGui::from_snapshot(snapshot).expect("offline backend");
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1280.0, 800.0))
         .build_ui_state(|ui, app| app.ui_contents(ui), app);
@@ -57,7 +57,7 @@ fn hostile_document_fails_closed_and_host_permission_remains_rendered() {
     });
     let error = resolve_snapshot_ui_document(&snapshot).expect_err("protected action refused");
     assert_eq!(error.code(), "document.protected_region");
-    let app = AutomataGui::from_snapshot(snapshot);
+    let app = AutomataGui::from_snapshot(snapshot).expect("offline backend");
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1280.0, 800.0))
         .build_ui_state(|ui, app| app.ui_contents(ui), app);
@@ -103,7 +103,7 @@ fn document_override_snapshot_changes_egui_region_output() {
         .expect("document override scenario");
     let resolved = resolve_snapshot_ui_document(&snapshot).expect("resolve override document");
     assert_eq!(resolved.fallback_count(), 1);
-    let app = AutomataGui::from_snapshot(snapshot.clone());
+    let app = AutomataGui::from_snapshot(snapshot.clone()).expect("offline backend");
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1280.0, 800.0))
         .build_ui_state(|ui, app| app.ui_contents(ui), app);

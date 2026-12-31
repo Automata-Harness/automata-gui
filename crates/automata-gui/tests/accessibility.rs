@@ -5,7 +5,7 @@ use serde_json::json;
 #[test]
 fn accessible_tree_exposes_controls_and_keyboard_overlays_traverse() {
     let snapshot = automata_web::test_state(0).snapshot();
-    let app = AutomataGui::from_snapshot(snapshot);
+    let app = AutomataGui::from_snapshot(snapshot).expect("offline backend");
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1280.0, 800.0))
         .build_ui_state(|ui, app| app.ui_contents(ui), app);
@@ -97,7 +97,7 @@ fn daily_driver_controls_and_overlays_are_accessible() {
     snapshot["subagents"] = json!([
         {"task": "Inspect parser", "status": "running", "tokens": 50}
     ]);
-    let app = AutomataGui::from_snapshot(snapshot);
+    let app = AutomataGui::from_snapshot(snapshot).expect("offline backend");
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1280.0, 800.0))
         .build_ui_state(|ui, app| app.ui_contents(ui), app);

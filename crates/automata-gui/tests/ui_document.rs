@@ -112,7 +112,7 @@ fn shared_region_document_covers_every_region_and_overlay_changes_gui_resolution
         assert_eq!(text.get(spec.id).map(String::as_str), Some(marker.as_str()));
     }
     assert!(rendered_ids.iter().any(|id| id == "plugin.gui_extra"));
-    let app = automata_gui::AutomataGui::from_snapshot(snapshot);
+    let app = automata_gui::AutomataGui::from_snapshot(snapshot).expect("offline backend");
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1280.0, 800.0))
         .build_ui_state(|ui, app| app.ui_contents(ui), app);

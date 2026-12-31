@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-#![allow(clippy::expect_used)]
 
 use automata_gui::AutomataGui;
 use egui_kittest::{Harness, kittest::Queryable};
@@ -41,7 +40,7 @@ fn snapshot() -> serde_json::Value {
 
 #[test]
 fn gui_cells_collapse_and_show_context_renders_without_clicking() {
-    let app = AutomataGui::from_snapshot(snapshot());
+    let app = AutomataGui::from_snapshot(snapshot()).expect("offline backend");
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1280.0, 1200.0))
         .build_ui_state(|ui, app| app.ui_contents(ui), app);

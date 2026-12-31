@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use automata_ui::server::{BackendOptions, ensure_backend, resolved_workspace};
 
+#[allow(dead_code)]
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut backend: Option<String> = None;

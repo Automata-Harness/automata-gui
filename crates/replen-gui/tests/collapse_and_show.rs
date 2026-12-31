@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use automata_gui::AutomataGui;
 use egui_kittest::{Harness, kittest::Queryable};
+use replen_gui::ReplenGui;
 use serde_json::json;
 
 fn snapshot() -> serde_json::Value {
@@ -41,7 +41,7 @@ fn snapshot() -> serde_json::Value {
 #[test]
 fn gui_cells_collapse_and_show_context_renders_without_clicking()
 -> Result<(), Box<dyn std::error::Error>> {
-    let app = AutomataGui::from_snapshot(snapshot())?;
+    let app = ReplenGui::from_snapshot(snapshot())?;
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1280.0, 1200.0))
         .build_ui_state(|ui, app| app.ui_contents(ui), app);

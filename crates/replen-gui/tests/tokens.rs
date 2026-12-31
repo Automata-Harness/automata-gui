@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use automata_gui::tokens;
-use automata_gui::tokens::MotionMode;
-use automata_ui::ThemeCatalog;
-use automata_ui::tokens::{
+use eframe::egui::Color32;
+use replen_gui::tokens;
+use replen_gui::tokens::MotionMode;
+use replen_ui::ThemeCatalog;
+use replen_ui::tokens::{
     AnsiColour, ButtonVariant, MotionSpeed, SemanticCellKind, StatusTone, TOKEN_ROLE_NAMES,
 };
-use eframe::egui::Color32;
 
 fn expected(hex: &str) -> Color32 {
     let value = hex.trim_start_matches('#');

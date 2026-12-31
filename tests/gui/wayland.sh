@@ -7,23 +7,23 @@ if [ -z "${WAYLAND_DISPLAY:-}" ]; then
     exit 0
 fi
 TARGET="${CARGO_TARGET_DIR:-$ROOT/target}"
-cargo build -q -p automata-gui
-WEB="${AUTOMATA_WEB:-$TARGET/debug/automata-web}"
+cargo build -q -p replen-gui
+WEB="${REPLEN_WEB:-$TARGET/debug/replen-web}"
 if [ ! -x "$WEB" ]; then
-    for manifest in "$ROOT/../automata-daemon/Cargo.toml" "$ROOT/components/daemon/Cargo.toml" "$ROOT/../daemon/Cargo.toml"; do
+    for manifest in "$ROOT/../replen-daemon/Cargo.toml" "$ROOT/components/daemon/Cargo.toml" "$ROOT/../daemon/Cargo.toml"; do
         if [ -f "$manifest" ]; then
-            CARGO_TARGET_DIR="$TARGET" cargo build -q --manifest-path "$manifest" -p automata-web
+            CARGO_TARGET_DIR="$TARGET" cargo build -q --manifest-path "$manifest" -p replen-web
             break
         fi
     done
 fi
 [ -x "$WEB" ] || {
-    echo "wayland.sh: automata-web binary missing; set AUTOMATA_WEB" >&2
+    echo "wayland.sh: replen-web binary missing; set REPLEN_WEB" >&2
     exit 2
 }
 PORT="$(node -e "const net=require('net');const s=net.createServer();s.listen(0,'127.0.0.1',()=>{console.log(s.address().port);s.close()})")"
 mkdir -p tests/gui/artifacts
-"$WEB" --port "$PORT" --step-ms 30 >/tmp/automata-wayland-backend.log 2>&1 &
+"$WEB" --port "$PORT" --step-ms 30 >/tmp/replen-wayland-backend.log 2>&1 &
 SERVER=$!
 GUI=""
 cleanup() {
@@ -32,13 +32,13 @@ cleanup() {
 }
 trap cleanup EXIT
 curl --retry 30 --retry-connrefused --retry-delay 0 -sf "http://127.0.0.1:$PORT/api/health" >/dev/null
-env -u WINIT_UNIX_BACKEND -u NO_COLOR "$TARGET/debug/automata-gui" --backend "http://127.0.0.1:$PORT" >/tmp/automata-wayland-gui.log 2>&1 &
+env -u WINIT_UNIX_BACKEND -u NO_COLOR "$TARGET/debug/replen-gui" --backend "http://127.0.0.1:$PORT" >/tmp/replen-wayland-gui.log 2>&1 &
 GUI=$!
 # Bounded wait: either the process exits early (failure) or stays alive for the timeout.
 timeout 3 tail --pid="$GUI" -f /dev/null || true
 if ! kill -0 "$GUI" 2>/dev/null; then
     echo "native Wayland GUI exited early"
-    cat /tmp/automata-wayland-gui.log
+    cat /tmp/replen-wayland-gui.log
     exit 1
 fi
 grim tests/gui/artifacts/gui-wayland.png

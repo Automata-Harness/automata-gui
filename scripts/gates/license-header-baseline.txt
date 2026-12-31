@@ -1,6 +1,6 @@
-crates/automata-gui/src/lib.rs
-crates/automata-gui/src/main.rs
-crates/automata-gui/tests/accessibility.rs
+crates/replen-gui/src/lib.rs
+crates/replen-gui/src/main.rs
+crates/replen-gui/tests/accessibility.rs
 scripts/check-commit-msg
 scripts/check_commit_msg_test.py
 scripts/ci/check_commits.py

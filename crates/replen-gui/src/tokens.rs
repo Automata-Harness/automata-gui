@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! GUI palette and widget primitives resolved from shared automata-ui tokens.
+//! GUI palette and widget primitives resolved from shared replen-ui tokens.
 
-use automata_ui::tokens::{
-    self, AnsiColour, ButtonVariant, MotionSpeed, SemanticCellKind, StatusTone, TokenSnapshot,
-    motion_duration_ms,
-};
-use automata_ui::{Theme, ThemeCatalog};
 use eframe::egui::{self, Color32, Stroke};
+use replen_ui::tokens::{
+    self, AnsiColour, ButtonVariant, MotionPreference, MotionSpeed, SemanticCellKind, StatusTone,
+    TokenSnapshot, motion_duration_ms,
+};
+use replen_ui::{Theme, ThemeCatalog};
 use serde_json::Value;
 
 /// Resolve one bundled theme by name, falling back to the Ayu Dark default.
@@ -57,7 +57,7 @@ pub fn pulse_theme(theme: &Theme) -> Theme {
     pulse.tokens.selection = String::from("#242031");
     pulse.tokens.focus = String::from("#5ad8e6");
     pulse.tokens.link = String::from("#f068c8");
-    pulse.syntax = automata_ui::SyntaxTokens::from_tokens(&pulse.tokens);
+    pulse.syntax = replen_ui::SyntaxTokens::from_tokens(&pulse.tokens);
     pulse.syntax_styles.clear();
     pulse
 }
@@ -96,7 +96,7 @@ pub fn highlight_layout(
     size: f32,
 ) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
-    let lines = automata_ui::highlight_syntax(source, language);
+    let lines = replen_ui::highlight_syntax(source, language);
     for (line_index, line) in lines.iter().enumerate() {
         if line_index > 0 {
             job.append("\n", 0.0, egui::TextFormat::default());
@@ -273,7 +273,11 @@ pub enum MotionMode {
 /// Shared motion duration in milliseconds.
 #[must_use]
 pub const fn motion_ms(speed: MotionSpeed, mode: MotionMode) -> u16 {
-    motion_duration_ms(speed, matches!(mode, MotionMode::Reduced))
+    let preference = match mode {
+        MotionMode::Full => MotionPreference::Full,
+        MotionMode::Reduced => MotionPreference::Reduced,
+    };
+    motion_duration_ms(speed, preference)
 }
 
 /// Deterministic shared token snapshot for GUI parity tests.

@@ -3,9 +3,10 @@ use egui_kittest::{Harness, kittest::Queryable};
 use serde_json::json;
 
 #[test]
-fn accessible_tree_exposes_controls_and_keyboard_overlays_traverse() {
+fn accessible_tree_exposes_controls_and_keyboard_overlays_traverse()
+-> Result<(), Box<dyn std::error::Error>> {
     let snapshot = automata_web::test_state(0).snapshot();
-    let app = AutomataGui::from_snapshot(snapshot).expect("offline backend");
+    let app = AutomataGui::from_snapshot(snapshot)?;
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1280.0, 800.0))
         .build_ui_state(|ui, app| app.ui_contents(ui), app);
@@ -56,16 +57,17 @@ fn accessible_tree_exposes_controls_and_keyboard_overlays_traverse() {
             .is_none(),
         "Escape closes palette"
     );
+    Ok(())
 }
 
 #[test]
-fn daily_driver_controls_and_overlays_are_accessible() {
+fn daily_driver_controls_and_overlays_are_accessible() -> Result<(), Box<dyn std::error::Error>> {
     use serde_json::Value;
 
     let web = automata_web::WebState::new(0);
     let mut snapshot = web
         .apply_sync(&json!({"type": "reset", "scenario": "showcase"}))
-        .expect("showcase snapshot");
+        .map_err(|error| format!("{error:?}"))?;
     snapshot["paused"] = json!(true);
     snapshot["queue"] = json!([
         {"id": "q-1", "text": "Queued prompt", "mode": "next_round", "attachments": []}
@@ -97,7 +99,7 @@ fn daily_driver_controls_and_overlays_are_accessible() {
     snapshot["subagents"] = json!([
         {"task": "Inspect parser", "status": "running", "tokens": 50}
     ]);
-    let app = AutomataGui::from_snapshot(snapshot).expect("offline backend");
+    let app = AutomataGui::from_snapshot(snapshot)?;
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1280.0, 800.0))
         .build_ui_state(|ui, app| app.ui_contents(ui), app);
@@ -160,4 +162,5 @@ fn daily_driver_controls_and_overlays_are_accessible() {
             .is_none(),
         "Escape closes the palette"
     );
+    Ok(())
 }

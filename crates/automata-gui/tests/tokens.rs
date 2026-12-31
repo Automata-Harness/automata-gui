@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use automata_gui::tokens;
+use automata_gui::tokens::MotionMode;
 use automata_ui::ThemeCatalog;
 use automata_ui::tokens::{
     AnsiColour, ButtonVariant, MotionSpeed, SemanticCellKind, StatusTone, TOKEN_ROLE_NAMES,
@@ -14,15 +15,15 @@ fn expected(hex: &str) -> Color32 {
 }
 
 #[test]
-fn gui_visuals_match_shared_theme_roles() {
+fn gui_visuals_match_shared_theme_roles() -> Result<(), Box<dyn std::error::Error>> {
     let catalog = ThemeCatalog::bundled();
     for name in ["ayu-dark", "ayu-light", "tokyo-night"] {
-        let theme = catalog.get(name).expect("theme");
+        let theme = catalog.get(name)?;
         let snap = tokens::snapshot(theme);
         for role in TOKEN_ROLE_NAMES {
             assert_eq!(
                 tokens::colour(theme, role),
-                expected(theme.tokens.role(role).expect("role")),
+                expected(theme.tokens.role(role).ok_or("role")?),
                 "{name} role {role}"
             );
             assert_eq!(
@@ -67,13 +68,14 @@ fn gui_visuals_match_shared_theme_roles() {
         tokens::theme_from_snapshot(&serde_json::json!({"theme": "missing"})).name,
         "signal"
     );
+    Ok(())
 }
 
 #[test]
-fn gui_primitives_match_shared_token_snapshot() {
+fn gui_primitives_match_shared_token_snapshot() -> Result<(), Box<dyn std::error::Error>> {
     let catalog = ThemeCatalog::bundled();
     for name in ["ayu-dark", "ayu-light", "tokyo-night"] {
-        let theme = catalog.get(name).expect("theme");
+        let theme = catalog.get(name)?;
         let snap = tokens::snapshot(theme);
         for status in [
             "streaming",
@@ -126,15 +128,23 @@ fn gui_primitives_match_shared_token_snapshot() {
         let focus = tokens::focus_stroke(theme);
         assert_eq!(focus.width, 2.0);
         assert_eq!(focus.color, tokens::colour(theme, "focus"));
-        assert_eq!(tokens::motion_ms(MotionSpeed::Normal, false), 160);
-        assert_eq!(tokens::motion_ms(MotionSpeed::Normal, true), 0);
+        assert_eq!(
+            tokens::motion_ms(MotionSpeed::Normal, MotionMode::Full),
+            160
+        );
+        assert_eq!(
+            tokens::motion_ms(MotionSpeed::Normal, MotionMode::Reduced),
+            0
+        );
     }
+    Ok(())
 }
 
 #[test]
-fn pulse_theme_derives_black_chassis_and_cyan_magenta_accent() {
+fn pulse_theme_derives_black_chassis_and_cyan_magenta_accent()
+-> Result<(), Box<dyn std::error::Error>> {
     let catalog = ThemeCatalog::bundled();
-    let signal = catalog.get("signal").expect("signal theme");
+    let signal = catalog.get("signal")?;
     let pulse = tokens::pulse_theme(signal);
     assert_eq!(pulse.name, "pulse");
     assert_eq!(pulse.label, "Pulse");
@@ -147,12 +157,14 @@ fn pulse_theme_derives_black_chassis_and_cyan_magenta_accent() {
     assert!(pulse.tokens.validate().is_ok());
     assert_eq!(pulse.syntax.keyword, pulse.tokens.accent);
     assert_eq!(pulse.syntax.function, pulse.tokens.link);
+    Ok(())
 }
 
 #[test]
-fn ast_highlight_layout_uses_per_symbol_colours_and_highlights() {
+fn ast_highlight_layout_uses_per_symbol_colours_and_highlights()
+-> Result<(), Box<dyn std::error::Error>> {
     let catalog = ThemeCatalog::bundled();
-    let theme = catalog.get("dracula").expect("dracula theme");
+    let theme = catalog.get("dracula")?;
     let job = tokens::highlight_layout(
         theme,
         "def build(x): return parse(x.y) + 1.5 if True else None",
@@ -177,4 +189,5 @@ fn ast_highlight_layout_uses_per_symbol_colours_and_highlights() {
             .any(|section| section.format.background != eframe::egui::Color32::TRANSPARENT),
         "highlight background missing"
     );
+    Ok(())
 }

@@ -34,6 +34,16 @@ enum Overlay {
     ConfirmDelete,
 }
 
+const fn overlay_matches(current: Option<Overlay>, overlay: Overlay) -> bool {
+    matches!(
+        (current, overlay),
+        (Some(Overlay::Palette), Overlay::Palette)
+            | (Some(Overlay::Help), Overlay::Help)
+            | (Some(Overlay::Attachments), Overlay::Attachments)
+            | (Some(Overlay::ConfirmDelete), Overlay::ConfirmDelete)
+    )
+}
+
 /// Runtime preferences preserved across snapshot refreshes.
 struct Preferences {
     reduced_motion: bool,
@@ -48,26 +58,101 @@ enum QueueTarget {
 }
 
 impl QueueTarget {
-    fn mode(self) -> &'static str {
+    const fn mode(self) -> &'static str {
         match self {
             Self::Turn => "queue",
             Self::Round => "next_round",
         }
     }
 
-    fn label(self) -> &'static str {
+    const fn label(self) -> &'static str {
         match self {
             Self::Turn => "Next turn",
             Self::Round => "Next round",
         }
     }
 
-    fn toggled(self) -> Self {
+    const fn toggled(self) -> Self {
         match self {
             Self::Turn => Self::Round,
             Self::Round => Self::Turn,
         }
     }
+}
+
+/// Whether the current view can mutate the session.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AccessMode {
+    Interactive,
+    Observer,
+}
+
+impl AccessMode {
+    const fn is_observer(self) -> bool {
+        matches!(self, Self::Observer)
+    }
+}
+
+/// Whether the harness is currently paused.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PauseState {
+    Running,
+    Paused,
+}
+
+impl PauseState {
+    const fn is_paused(self) -> bool {
+        matches!(self, Self::Paused)
+    }
+}
+
+/// Whether the composer submits directly or queues behind active work.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SubmitState {
+    Idle,
+    Busy,
+}
+
+/// Default expansion state for a transcript cell or run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CellDefault {
+    Expanded,
+    Collapsed,
+}
+
+impl CellDefault {
+    fn from_state(state: &str) -> Self {
+        if state == "error" {
+            Self::Expanded
+        } else {
+            Self::Collapsed
+        }
+    }
+
+    const fn is_expanded(self) -> bool {
+        matches!(self, Self::Expanded)
+    }
+}
+
+/// Whether a session filter also matches the workspace name.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SessionFilterScope {
+    Core,
+    WithWorkspace,
+}
+
+/// Visibility of the slash-command suggestions.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SlashMenuVisibility {
+    Visible,
+    Dismissed,
+}
+
+/// Presentation variant for a show block's code body.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CodePresentation {
+    Highlighted,
+    Centered,
 }
 
 /// Application state.
@@ -154,8 +239,8 @@ fn gui_run_key(terminal_id: &str, run_id: &str) -> String {
     format!("run:{terminal_id}:{run_id}")
 }
 
-fn gui_cell_default_open(block: &Value) -> bool {
-    text(block, "state") == "error"
+fn gui_cell_default_open(block: &Value) -> CellDefault {
+    CellDefault::from_state(text(block, "state"))
 }
 
 fn gui_cell_summary(block: &Value) -> String {
@@ -242,12 +327,12 @@ fn gui_run_summary(events: &[Value]) -> String {
     parts.join(" | ")
 }
 
-fn gui_snapshot_cell_states(snapshot: &Value) -> Vec<(String, bool)> {
+fn gui_snapshot_cell_states(snapshot: &Value) -> Vec<(String, CellDefault)> {
     let mut states = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
-    let mut push = |key: String, default_open: bool| {
+    let mut push = |key: String, default: CellDefault| {
         if seen.insert(key.clone()) {
-            states.push((key, default_open));
+            states.push((key, default));
         }
     };
     if let Some(blocks) = snapshot.get("transcript").and_then(Value::as_array) {
@@ -297,7 +382,10 @@ fn gui_snapshot_cell_states(snapshot: &Value) -> Vec<(String, bool)> {
             }
             for run_id in order {
                 let state = run_states.get(&run_id).map_or("running", String::as_str);
-                push(gui_run_key(terminal_id, &run_id), state == "error");
+                push(
+                    gui_run_key(terminal_id, &run_id),
+                    CellDefault::from_state(state),
+                );
             }
         }
     }
@@ -460,16 +548,16 @@ impl AutomataGui {
         self.open_panels.insert(panel);
     }
 
-    fn overlay_open(&self, overlay: Overlay) -> bool {
-        self.overlay == Some(overlay)
+    const fn overlay_open(&self, overlay: Overlay) -> bool {
+        overlay_matches(self.overlay, overlay)
     }
 
-    fn set_overlay(&mut self, overlay: Overlay) {
+    const fn set_overlay(&mut self, overlay: Overlay) {
         self.overlay = Some(overlay);
     }
 
-    fn toggle_overlay(&mut self, overlay: Overlay) {
-        self.overlay = if self.overlay == Some(overlay) {
+    const fn toggle_overlay(&mut self, overlay: Overlay) {
+        self.overlay = if overlay_matches(self.overlay, overlay) {
             None
         } else {
             Some(overlay)
@@ -591,18 +679,18 @@ impl AutomataGui {
         }
     }
 
-    fn cell_is_expanded(&self, key: &str, default_open: bool) -> bool {
+    fn cell_is_expanded(&self, key: &str, default: CellDefault) -> bool {
         if self.expanded_cells.contains(key) {
             true
         } else if self.collapsed_cells.contains(key) {
             false
         } else {
-            default_open
+            default.is_expanded()
         }
     }
 
-    fn toggle_cell(&mut self, key: &str, default_open: bool) {
-        if self.cell_is_expanded(key, default_open) {
+    fn toggle_cell(&mut self, key: &str, default: CellDefault) {
+        if self.cell_is_expanded(key, default) {
             self.expanded_cells.remove(key);
             self.collapsed_cells.insert(key.to_owned());
         } else {
@@ -618,7 +706,7 @@ impl AutomataGui {
         }
         let all_open = states
             .iter()
-            .all(|(key, default_open)| self.cell_is_expanded(key, *default_open));
+            .all(|(key, default)| self.cell_is_expanded(key, *default));
         for (key, _) in states {
             if all_open {
                 self.expanded_cells.remove(&key);
@@ -1700,16 +1788,19 @@ pub fn terminal_transcript_lines(snapshot: &Value, selected: Option<&str>) -> Ve
     if terminals.is_empty() {
         return Vec::new();
     }
-    let observer = gui_observer_active(snapshot);
+    let access = if gui_observer_active(snapshot) {
+        AccessMode::Observer
+    } else {
+        AccessMode::Interactive
+    };
     let mut lines = Vec::new();
-    if observer {
+    if access.is_observer() {
         lines.push(String::from(
             "OBSERVER · READ-ONLY · no input/run/terminate",
         ));
     }
     for terminal in &terminals {
-        let Some(mut terminal_lines) = terminal_transcript_block(terminal, observer, selected)
-        else {
+        let Some(mut terminal_lines) = terminal_transcript_block(terminal, access, selected) else {
             continue;
         };
         lines.append(&mut terminal_lines);
@@ -1721,7 +1812,7 @@ pub fn terminal_transcript_lines(snapshot: &Value, selected: Option<&str>) -> Ve
 /// Header, tools line and bounded event lines for one terminal.
 fn terminal_transcript_block(
     terminal: &Value,
-    observer: bool,
+    access: AccessMode,
     selected: Option<&str>,
 ) -> Option<Vec<String>> {
     let id = terminal.get("id").and_then(Value::as_str).unwrap_or("main");
@@ -1739,7 +1830,7 @@ fn terminal_transcript_block(
         .and_then(Value::as_str)
         .unwrap_or("idle");
     let unread = terminal.get("unread").and_then(Value::as_u64).unwrap_or(0);
-    let read_only = observer
+    let read_only = access.is_observer()
         || terminal
             .get("read_only")
             .and_then(Value::as_bool)
@@ -1919,7 +2010,7 @@ struct GuiReplayRun {
 }
 
 impl GuiReplayRun {
-    fn changed(&self) -> bool {
+    const fn changed(&self) -> bool {
         self.generations.len() > 1
     }
 
@@ -2220,11 +2311,11 @@ impl AutomataGui {
         snapshot: &Value,
         theme: &automata_ui::Theme,
         status: &str,
-        paused: bool,
-        observer: bool,
+        paused: PauseState,
+        access: AccessMode,
     ) {
         let (mut label, mut colour) = tokens::status_label(theme, status);
-        if paused {
+        if paused.is_paused() {
             label = "Paused";
             colour = tokens::colour(theme, "accent");
         }
@@ -2249,7 +2340,7 @@ impl AutomataGui {
                 let session = snapshot.get("session").cloned().unwrap_or(Value::Null);
                 ui.label(RichText::new(text(&session, "title")).strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    self.render_topbar_actions(ui, snapshot, theme, status, paused, observer);
+                    self.render_topbar_actions(ui, snapshot, theme, status, paused, access);
                     ui.label(RichText::new(label).color(colour).strong());
                 });
             });
@@ -2262,8 +2353,8 @@ impl AutomataGui {
         snapshot: &Value,
         theme: &automata_ui::Theme,
         status: &str,
-        paused: bool,
-        observer: bool,
+        paused: PauseState,
+        access: AccessMode,
     ) {
         if ui.button("Inspector").clicked() {
             self.toggle_panel(Panel::Inspector);
@@ -2314,7 +2405,7 @@ impl AutomataGui {
         if ui.checkbox(&mut reduced_motion, "Reduce motion").changed() {
             self.preferences.reduced_motion = reduced_motion;
         }
-        if observer {
+        if access.is_observer() {
             ui.label(
                 RichText::new("Read-only observer")
                     .color(tokens::colour(theme, "focus"))
@@ -2329,11 +2420,15 @@ impl AutomataGui {
                 self.act(serde_json::json!({"type": "cancel"}));
             }
             if ui
-                .button(if paused { "Resume" } else { "Pause" })
+                .button(if paused.is_paused() {
+                    "Resume"
+                } else {
+                    "Pause"
+                })
                 .on_hover_text("Pause or resume the harness")
                 .clicked()
             {
-                self.act(if paused {
+                self.act(if paused.is_paused() {
                     serde_json::json!({"type": "harness_resume"})
                 } else {
                     serde_json::json!({"type": "harness_pause"})
@@ -2342,14 +2437,14 @@ impl AutomataGui {
         }
     }
 
-    fn render_sidebar(&mut self, ui: &mut egui::Ui, snapshot: &Value, observer: bool) {
+    fn render_sidebar(&mut self, ui: &mut egui::Ui, snapshot: &Value, access: AccessMode) {
         egui::Panel::left("sessions")
             .default_size(226.0)
             .resizable(false)
             .show(ui, |ui| {
                 ui.heading(RichText::new("automata").monospace());
                 ui.label(RichText::new("automata-workspace").small());
-                if !observer && ui.button("+ New session").clicked() {
+                if !access.is_observer() && ui.button("+ New session").clicked() {
                     self.act(serde_json::json!({"type": "new_session"}));
                 }
                 ui.separator();
@@ -2362,7 +2457,7 @@ impl AutomataGui {
                 let needle = self.session_filter.trim().to_lowercase();
                 self.render_session_list(ui, snapshot, &needle);
                 self.render_sidebar_terminals(ui, snapshot);
-                self.render_session_actions(ui, snapshot, observer);
+                self.render_session_actions(ui, snapshot, access);
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                     let context = snapshot.get("context").cloned().unwrap_or(Value::Null);
                     let percent = context.get("percent").and_then(Value::as_u64).unwrap_or(0);
@@ -2380,7 +2475,7 @@ impl AutomataGui {
             .unwrap_or_default();
         let visible_count = sessions
             .iter()
-            .filter(|item| session_matches(item, needle, false))
+            .filter(|item| session_matches(item, needle, SessionFilterScope::Core))
             .count();
         ui.label(
             RichText::new(if needle.is_empty() {
@@ -2396,7 +2491,7 @@ impl AutomataGui {
         }
         for item in sessions
             .iter()
-            .filter(|item| session_matches(item, needle, true))
+            .filter(|item| session_matches(item, needle, SessionFilterScope::WithWorkspace))
         {
             let active = item.get("active").and_then(Value::as_bool).unwrap_or(false);
             let id = text(item, "id");
@@ -2451,9 +2546,9 @@ impl AutomataGui {
         }
     }
 
-    fn render_session_actions(&mut self, ui: &mut egui::Ui, snapshot: &Value, observer: bool) {
+    fn render_session_actions(&mut self, ui: &mut egui::Ui, snapshot: &Value, access: AccessMode) {
         ui.separator();
-        if observer {
+        if access.is_observer() {
             ui.label(
                 RichText::new("Read-only observer: session actions disabled")
                     .small()
@@ -3002,11 +3097,11 @@ impl AutomataGui {
         snapshot: &Value,
         theme: &automata_ui::Theme,
         status: &str,
-        paused: bool,
-        observer: bool,
+        paused: PauseState,
+        access: AccessMode,
     ) {
         egui::Panel::bottom("composer").show(ui, |ui| {
-            if observer {
+            if access.is_observer() {
                 ui.label(
                     RichText::new("Observer view · read-only transcript · input disabled")
                         .color(tokens::colour(theme, "warning"))
@@ -3020,9 +3115,19 @@ impl AutomataGui {
                 .cloned()
                 .unwrap_or_default();
             let queue_paused = snapshot.get("queue_paused").and_then(Value::as_str);
-            let busy = status == "streaming" || status == "permission" || paused;
+            let submit_state =
+                if status == "streaming" || status == "permission" || paused.is_paused() {
+                    SubmitState::Busy
+                } else {
+                    SubmitState::Idle
+                };
             self.render_queue_status(ui, &queue, queue_paused, status, paused);
-            let slash_entries = slash_entries_for(snapshot, &self.draft, self.slash_dismissed);
+            let slash_visibility = if self.slash_dismissed {
+                SlashMenuVisibility::Dismissed
+            } else {
+                SlashMenuVisibility::Visible
+            };
+            let slash_entries = slash_entries_for(snapshot, &self.draft, slash_visibility);
             if let Some(index) = Self::render_slash_popup(ui, &slash_entries, self.slash_index) {
                 let entry = slash_entries[index].clone();
                 if entry.arguments.is_some() {
@@ -3034,7 +3139,7 @@ impl AutomataGui {
                 }
                 self.slash_index = 0;
             }
-            self.render_composer_input(ui, snapshot, busy, &slash_entries);
+            self.render_composer_input(ui, snapshot, submit_state, &slash_entries);
             self.render_composer_attachments(ui);
             self.render_effort_picker(ui, snapshot);
             self.render_pulse_statusline(ui, snapshot, theme);
@@ -3047,10 +3152,10 @@ impl AutomataGui {
         queue: &[Value],
         queue_paused: Option<&str>,
         status: &str,
-        paused: bool,
+        paused: PauseState,
     ) {
         if queue.is_empty()
-            && !paused
+            && !paused.is_paused()
             && queue_paused.is_none()
             && status != "streaming"
             && status != "permission"
@@ -3058,24 +3163,26 @@ impl AutomataGui {
             return;
         }
         ui.horizontal_wrapped(|ui| {
-            let state = queue_paused.map_or(
-                if paused { "harness paused" } else { "running" },
-                |reason| reason,
-            );
+            let default_state = if paused.is_paused() {
+                "harness paused"
+            } else {
+                "running"
+            };
+            let state = queue_paused.unwrap_or(default_state);
             ui.label(
                 RichText::new(format!("Queue {} | {state}", queue.len()))
                     .small()
                     .strong(),
             );
             if ui
-                .button(if paused {
+                .button(if paused.is_paused() {
                     "Resume harness"
                 } else {
                     "Pause harness"
                 })
                 .clicked()
             {
-                self.act(if paused {
+                self.act(if paused.is_paused() {
                     json!({"type": "harness_resume"})
                 } else {
                     json!({"type": "harness_pause"})
@@ -3157,7 +3264,7 @@ impl AutomataGui {
         &mut self,
         ui: &mut egui::Ui,
         snapshot: &Value,
-        busy: bool,
+        state: SubmitState,
         slash_entries: &[automata_ui::slash::SlashEntry],
     ) {
         ui.horizontal(|ui| {
@@ -3206,7 +3313,11 @@ impl AutomataGui {
             let enter = !slash_consumed_enter
                 && response.has_focus()
                 && ui.input(|input| input.key_pressed(egui::Key::Enter) && !input.modifiers.shift);
-            let send_label = if busy { "Queue" } else { "Send" };
+            let send_label = if matches!(state, SubmitState::Busy) {
+                "Queue"
+            } else {
+                "Send"
+            };
             if ui
                 .add_enabled(!self.draft.trim().is_empty(), egui::Button::new(send_label))
                 .clicked()
@@ -3303,7 +3414,7 @@ impl AutomataGui {
         ui: &mut egui::Ui,
         snapshot: &Value,
         theme: &automata_ui::Theme,
-        observer: bool,
+        access: AccessMode,
     ) {
         egui::CentralPanel::default().show(ui, |ui| {
             let active_view = match self.workspace_view.as_str() {
@@ -3328,7 +3439,7 @@ impl AutomataGui {
                 self.act(serde_json::json!({"type": "select_session", "session": session_id}));
             }
             if active_view != "conversation" {
-                self.render_workspace_view(ui, snapshot, theme, observer, &active_view);
+                self.render_workspace_view(ui, snapshot, theme, access, &active_view);
                 return;
             }
             egui::CollapsingHeader::new(RichText::new("Workspace panels").small().weak())
@@ -3336,7 +3447,7 @@ impl AutomataGui {
                 .show(ui, |ui| {
                     self.render_document_region(ui, snapshot);
                 });
-            self.render_transcript(ui, snapshot, theme, observer);
+            self.render_transcript(ui, snapshot, theme, access);
         });
     }
 
@@ -3345,13 +3456,13 @@ impl AutomataGui {
         ui: &mut egui::Ui,
         snapshot: &Value,
         theme: &automata_ui::Theme,
-        observer: bool,
+        access: AccessMode,
         active_view: &str,
     ) {
         match active_view {
             "terminals" => {
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    self.render_terminals_workspace(ui, snapshot, theme, observer);
+                    self.render_terminals_workspace(ui, snapshot, theme, access);
                 });
             }
             "context" => {
@@ -3409,7 +3520,7 @@ impl AutomataGui {
         ui: &mut egui::Ui,
         snapshot: &Value,
         theme: &automata_ui::Theme,
-        observer: bool,
+        access: AccessMode,
     ) {
         self.render_transcript_toolbar(ui, snapshot);
         let query = self.search_query.trim().to_lowercase();
@@ -3423,7 +3534,7 @@ impl AutomataGui {
                 if has_terminals {
                     self.render_terminal_summary(ui, snapshot, theme);
                 }
-                self.render_transcript_blocks(ui, snapshot, theme, observer, has_terminals, &query);
+                self.render_transcript_blocks(ui, snapshot, theme, access, &query);
             });
     }
 
@@ -3435,7 +3546,7 @@ impl AutomataGui {
         let cell_states = gui_snapshot_cell_states(snapshot);
         let all_cells_open = cell_states
             .iter()
-            .all(|(key, default_open)| self.cell_is_expanded(key, *default_open));
+            .all(|(key, default)| self.cell_is_expanded(key, *default));
         let cell_toggle_label = if all_cells_open {
             "Collapse all cells"
         } else {
@@ -3548,13 +3659,16 @@ impl AutomataGui {
         ui: &mut egui::Ui,
         snapshot: &Value,
         theme: &automata_ui::Theme,
-        observer: bool,
-        has_terminals: bool,
+        access: AccessMode,
         query: &str,
     ) {
         let Some(blocks) = snapshot.get("transcript").and_then(Value::as_array) else {
             return;
         };
+        let has_terminals = snapshot
+            .get("terminals")
+            .and_then(Value::as_array)
+            .is_some_and(|items| !items.is_empty());
         let mut shown = 0usize;
         for (index, block) in blocks.iter().enumerate() {
             if has_terminals && text(block, "type") == "cell" {
@@ -3565,7 +3679,7 @@ impl AutomataGui {
             }
             shown += 1;
             ui.push_id(index, |ui| {
-                self.render_block(ui, block, index, observer, theme);
+                self.render_block(ui, block, index, access, theme);
             });
             ui.add_space(10.0);
         }
@@ -3574,7 +3688,7 @@ impl AutomataGui {
         }
     }
 
-    fn render_palette(&mut self, ctx: &egui::Context, snapshot: &Value, observer: bool) {
+    fn render_palette(&mut self, ctx: &egui::Context, snapshot: &Value, access: AccessMode) {
         if !self.overlay_open(Overlay::Palette) {
             return;
         }
@@ -3591,7 +3705,7 @@ impl AutomataGui {
                 );
                 let query = self.palette_query.to_lowercase();
                 for (id, label, description) in palette_commands() {
-                    if observer
+                    if access.is_observer()
                         && matches!(
                             id,
                             "new-session" | "pause-harness" | "clear-queue" | "undo-rewind"
@@ -3900,24 +4014,34 @@ impl AutomataGui {
             .get("status")
             .and_then(Value::as_str)
             .unwrap_or("complete");
-        let paused = snapshot
+        let paused = if snapshot
             .get("paused")
             .and_then(Value::as_bool)
-            .unwrap_or(false);
+            .unwrap_or(false)
+        {
+            PauseState::Paused
+        } else {
+            PauseState::Running
+        };
         let theme = gui_resolved_theme(&snapshot);
         let observer = gui_observer_active(&snapshot);
+        let access = if observer {
+            AccessMode::Observer
+        } else {
+            AccessMode::Interactive
+        };
         self.document_read_only = observer;
-        self.render_topbar(ui, &snapshot, &theme, status, paused, observer);
+        self.render_topbar(ui, &snapshot, &theme, status, paused, access);
 
-        self.render_sidebar(ui, &snapshot, observer);
+        self.render_sidebar(ui, &snapshot, access);
 
         self.render_inspector(ui, &snapshot);
 
-        self.render_composer(ui, &snapshot, &theme, status, paused, observer);
+        self.render_composer(ui, &snapshot, &theme, status, paused, access);
 
-        self.render_central_panel(ui, &snapshot, &theme, observer);
+        self.render_central_panel(ui, &snapshot, &theme, access);
 
-        self.render_palette(ctx, &snapshot, observer);
+        self.render_palette(ctx, &snapshot, access);
         self.render_help_window(ctx);
         self.render_artifact_window(ctx);
         self.render_rewind_window(ctx);
@@ -4758,7 +4882,8 @@ fn session_id(snapshot: &Value) -> String {
 }
 
 /// Case-insensitive session filter; the count ignores the workspace name.
-fn session_matches(item: &Value, needle: &str, with_workspace: bool) -> bool {
+fn session_matches(item: &Value, needle: &str, scope: SessionFilterScope) -> bool {
+    let with_workspace = matches!(scope, SessionFilterScope::WithWorkspace);
     needle.is_empty()
         || text(item, "title").to_lowercase().contains(needle)
         || text(item, "id").to_lowercase().contains(needle)
@@ -4770,9 +4895,9 @@ fn session_matches(item: &Value, needle: &str, with_workspace: bool) -> bool {
 fn slash_entries_for(
     snapshot: &Value,
     draft: &str,
-    dismissed: bool,
+    visibility: SlashMenuVisibility,
 ) -> Vec<automata_ui::slash::SlashEntry> {
-    if dismissed {
+    if matches!(visibility, SlashMenuVisibility::Dismissed) {
         return Vec::new();
     }
     automata_ui::slash::menu_query(draft).map_or_default(|query| {
@@ -4823,7 +4948,7 @@ const PALETTE_COMMANDS: [(&str, &str, &str); 12] = [
     ("help", "Keyboard shortcuts", "Open help"),
 ];
 
-fn palette_commands() -> [(&'static str, &'static str, &'static str); 12] {
+const fn palette_commands() -> [(&'static str, &'static str, &'static str); 12] {
     PALETTE_COMMANDS
 }
 
@@ -4971,7 +5096,7 @@ impl AutomataGui {
         ui: &mut egui::Ui,
         snapshot: &Value,
         theme: &automata_ui::Theme,
-        observer: bool,
+        access: AccessMode,
     ) {
         ui.horizontal(|ui| {
             Self::render_workspace_heading(
@@ -4980,7 +5105,7 @@ impl AutomataGui {
                 "Terminals",
                 "Each terminal the agent created has its own tab. Select one to inspect its runs, tools and transcript.",
             );
-            if observer {
+            if access.is_observer() {
                 ui.label(
                     RichText::new("read-only observer")
                         .small()
@@ -4993,7 +5118,7 @@ impl AutomataGui {
         if !cell_states.is_empty() {
             let all_open = cell_states
                 .iter()
-                .all(|(key, default_open)| self.cell_is_expanded(key, *default_open));
+                .all(|(key, default)| self.cell_is_expanded(key, *default));
             let label = if all_open {
                 "Collapse all cells"
             } else {
@@ -5019,8 +5144,8 @@ impl AutomataGui {
         }) else {
             return;
         };
-        self.render_terminal_pane(ui, terminal, &selected_id, snapshot, theme, observer);
-        self.render_replay_journal_gui(ui, snapshot, theme, observer, Some(selected_id.as_str()));
+        self.render_terminal_pane(ui, terminal, &selected_id, snapshot, theme, access);
+        self.render_replay_journal_gui(ui, snapshot, theme, access, Some(selected_id.as_str()));
     }
 
     fn selected_terminal(&self, terminals: &[Value]) -> String {
@@ -5085,7 +5210,7 @@ impl AutomataGui {
         selected_id: &str,
         snapshot: &Value,
         theme: &automata_ui::Theme,
-        observer: bool,
+        access: AccessMode,
     ) {
         let state = terminal
             .get("state")
@@ -5146,7 +5271,7 @@ impl AutomataGui {
                         .small()
                         .weak(),
                 );
-                if observer {
+                if access.is_observer() {
                     ui.label(
                         RichText::new("OBSERVER | READ-ONLY | no input/run/terminate")
                             .small()
@@ -5165,7 +5290,7 @@ impl AutomataGui {
                             &segments,
                             &runs,
                             selected_id,
-                            observer,
+                            access,
                         );
                     });
             });
@@ -5178,7 +5303,7 @@ impl AutomataGui {
         segments: &[(String, Vec<String>)],
         runs: &std::collections::BTreeMap<String, GuiReplayRun>,
         selected_id: &str,
-        observer: bool,
+        access: AccessMode,
     ) {
         for line in preamble {
             if !line.trim().is_empty() {
@@ -5188,7 +5313,7 @@ impl AutomataGui {
         for (run_id, run_lines) in segments {
             let run = runs.get(run_id);
             let state = run.map_or("running", |run| run.state.as_str());
-            let default_open = state == "error";
+            let default_open = CellDefault::from_state(state);
             let key = gui_run_key(selected_id, run_id);
             let expanded = self.cell_is_expanded(&key, default_open);
             let summary = run.map_or_else(String::new, |run| gui_run_summary(&run.events));
@@ -5209,7 +5334,7 @@ impl AutomataGui {
                     && let Some(index) = run.cell_index
                 {
                     ui.label(RichText::new(format!("cell {index}")).small().weak());
-                    if state == "ok" && !observer && ui.button("Rerun").clicked() {
+                    if state == "ok" && !access.is_observer() && ui.button("Rerun").clicked() {
                         self.act(serde_json::json!({
                             "type": "rerun",
                             "cell": index
@@ -5241,7 +5366,7 @@ impl AutomataGui {
         ui: &mut egui::Ui,
         snapshot: &Value,
         theme: &automata_ui::Theme,
-        observer: bool,
+        access: AccessMode,
         terminal_filter: Option<&str>,
     ) {
         let runs: Vec<GuiReplayRun> = gui_replay_runs(snapshot)
@@ -5255,7 +5380,7 @@ impl AutomataGui {
         ui.add_space(10.0);
         ui.label(RichText::new("Replay & journal").strong());
         ui.label(
-            RichText::new(if observer {
+            RichText::new(if access.is_observer() {
                 "Recorded replay exact | fork disabled | live re-execution can diverge"
             } else {
                 "Recorded replay exact | fork branches session | live re-execution can diverge"
@@ -5285,7 +5410,7 @@ impl AutomataGui {
                         self.replay_review = Some(key.clone());
                     }
                 }
-                if !observer
+                if !access.is_observer()
                     && let Some(index) = run.cell_index
                     && ui
                         .button(format!("Fork from here {}", run.run_id))
@@ -6184,10 +6309,11 @@ impl AutomataGui {
         ui: &mut egui::Ui,
         source: &str,
         theme: &automata_ui::Theme,
-        accent: bool,
+        presentation: CodePresentation,
     ) {
         let bg = tokens::colour(theme, "bg");
-        let text_colour = if accent {
+        let centred = matches!(presentation, CodePresentation::Centered);
+        let text_colour = if centred {
             tokens::colour(theme, "accent")
         } else {
             tokens::colour(theme, "text")
@@ -6196,7 +6322,7 @@ impl AutomataGui {
             .fill(bg)
             .inner_margin(8.0)
             .show(ui, |ui| {
-                if accent {
+                if centred {
                     ui.vertical_centered(|ui| {
                         for line in source.lines() {
                             ui.label(RichText::new(line).monospace().color(text_colour));
@@ -6622,11 +6748,16 @@ impl AutomataGui {
                 Self::render_show_markdown_gui(ui, value.as_str().unwrap_or(fallback), theme);
             }
             "code" | "plain" => {
-                Self::render_show_code_gui(ui, value.as_str().unwrap_or(fallback), theme, false);
+                Self::render_show_code_gui(
+                    ui,
+                    value.as_str().unwrap_or(fallback),
+                    theme,
+                    CodePresentation::Highlighted,
+                );
             }
             "latex" => {
                 let rendered = automata_ui::math::render_latex(value.as_str().unwrap_or(fallback));
-                Self::render_show_code_gui(ui, &rendered, theme, true);
+                Self::render_show_code_gui(ui, &rendered, theme, CodePresentation::Centered);
             }
             "image" => self.render_show_image(ui, value, fallback, block_id, theme),
             "video" => self.render_show_video(ui, value, fallback, block_id, theme),
@@ -6636,7 +6767,7 @@ impl AutomataGui {
             "json" => Self::render_show_json_gui(ui, value, theme),
             "log" => Self::render_show_log(ui, value, fallback, theme),
             _ => {
-                Self::render_show_code_gui(ui, fallback, theme, false);
+                Self::render_show_code_gui(ui, fallback, theme, CodePresentation::Highlighted);
             }
         }
     }
@@ -6788,7 +6919,7 @@ impl AutomataGui {
         ui: &mut egui::Ui,
         block: &Value,
         index: usize,
-        observer: bool,
+        access: AccessMode,
         theme: &automata_ui::Theme,
     ) {
         if block_is_hidden(block) {
@@ -6800,14 +6931,14 @@ impl AutomataGui {
             "thought" => Self::render_thought_block(ui, block),
             "say" => self.render_say_block(ui, block),
             "closing" => Self::render_closing_block(ui, block),
-            "cell" => self.render_cell_block(ui, block, observer, theme),
-            "permission" => self.render_permission_block(ui, block, observer),
+            "cell" => self.render_cell_block(ui, block, access, theme),
+            "permission" => self.render_permission_block(ui, block, access),
             "show" => self.render_show_block(ui, block, theme),
             _ => {
                 ui.label(text(block, "text"));
             }
         }
-        self.render_block_footer(ui, block, index, observer);
+        self.render_block_footer(ui, block, index, access);
     }
 
     fn render_user_block(ui: &mut egui::Ui, block: &Value) {
@@ -6968,7 +7099,7 @@ impl AutomataGui {
         &mut self,
         ui: &mut egui::Ui,
         block: &Value,
-        observer: bool,
+        access: AccessMode,
         theme: &automata_ui::Theme,
     ) {
         let n = block.get("n").and_then(Value::as_u64).unwrap_or(0);
@@ -7013,7 +7144,7 @@ impl AutomataGui {
                 if let Some(of) = block.get("rerun_of").and_then(Value::as_u64) {
                     ui.label(RichText::new(format!("rerun of cell {of}")).small().weak());
                 }
-                if state == "ok" && !observer && ui.button("Rerun").clicked() {
+                if state == "ok" && !access.is_observer() && ui.button("Rerun").clicked() {
                     self.act(serde_json::json!({"type": "rerun", "cell": n}));
                 }
             });
@@ -7049,15 +7180,15 @@ impl AutomataGui {
         });
     }
 
-    fn render_permission_block(&mut self, ui: &mut egui::Ui, block: &Value, observer: bool) {
+    fn render_permission_block(&mut self, ui: &mut egui::Ui, block: &Value, access: AccessMode) {
         if text(block, "action") == "operator.ask" {
-            self.render_ask_block(ui, block, observer);
+            self.render_ask_block(ui, block, access);
         } else {
-            self.render_permission_request(ui, block, observer);
+            self.render_permission_request(ui, block, access);
         }
     }
 
-    fn render_ask_block(&mut self, ui: &mut egui::Ui, block: &Value, observer: bool) {
+    fn render_ask_block(&mut self, ui: &mut egui::Ui, block: &Value, access: AccessMode) {
         let state = text(block, "state").to_owned();
         let id = text(block, "id").to_owned();
         let ask = text(block, "ask").to_owned();
@@ -7082,7 +7213,7 @@ impl AutomataGui {
             };
             ui.label(RichText::new(heading).strong());
             ui.heading(ask);
-            if state == "pending" && !observer {
+            if state == "pending" && !access.is_observer() {
                 ui.label(
                     RichText::new("This question stays open until you answer or decline.")
                         .small()
@@ -7092,7 +7223,7 @@ impl AutomataGui {
             if !answer.is_empty() {
                 ui.label(format!("Answer: {answer}"));
             }
-            if state == "pending" && !observer {
+            if state == "pending" && !access.is_observer() {
                 ui.separator();
                 if options.is_empty() {
                     ui.label(RichText::new("Your answer").small().weak());
@@ -7140,7 +7271,7 @@ impl AutomataGui {
         }
     }
 
-    fn render_permission_request(&mut self, ui: &mut egui::Ui, block: &Value, observer: bool) {
+    fn render_permission_request(&mut self, ui: &mut egui::Ui, block: &Value, access: AccessMode) {
         let state = text(block, "state");
         let id = text(block, "id");
         let action = text(block, "action");
@@ -7177,7 +7308,7 @@ impl AutomataGui {
                     ui.label(format!("source: {joined}"));
                 }
             }
-            if state == "pending" && !observer {
+            if state == "pending" && !access.is_observer() {
                 ui.horizontal(|ui| {
                     for (label, decision) in [
                         ("Deny", "deny"),
@@ -7204,7 +7335,7 @@ impl AutomataGui {
         ui: &mut egui::Ui,
         block: &Value,
         index: usize,
-        observer: bool,
+        access: AccessMode,
     ) {
         let kind = text(block, "type");
         if matches!(kind, "user" | "say" | "closing" | "thought" | "system")
@@ -7212,7 +7343,7 @@ impl AutomataGui {
         {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(text(block, "id")).small().weak());
-                if !observer && ui.button("Rewind message").clicked() {
+                if !access.is_observer() && ui.button("Rewind message").clicked() {
                     self.request_rewind(index, gui_block_preview(block));
                 }
             });
@@ -7265,6 +7396,7 @@ pub fn resolve_ui_document(
 
 #[cfg(test)]
 mod tests {
+    use super::CellDefault;
     use super::{
         AutomataGui, document_role_colour, gui_attachment_preview, gui_base64_decode,
         gui_base64_encode, gui_block_matches, gui_cell_default_open, gui_cell_key,
@@ -7597,24 +7729,23 @@ line two
     }
 
     #[test]
-    fn show_media_image_decodes_and_parses_with_shared_validator() {
+    fn show_media_image_decodes_and_parses_with_shared_validator()
+    -> Result<(), Box<dyn std::error::Error>> {
         let png = gui_base64_decode(
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
         );
-        let decoded = image::load_from_memory(&png).expect("tiny PNG decodes");
+        let decoded = image::load_from_memory(&png)?;
         assert_eq!(decoded.width(), 1);
         assert_eq!(decoded.height(), 1);
         let image_show = automata_ui::show_media::parse_image(&serde_json::json!({
             "attachment": "att-1", "alt": "Tiny", "width": 1, "height": 1,
             "mime": "image/png"
-        }))
-        .expect("image show parses");
+        }))?;
         assert_eq!(image_show.alt, "Tiny");
         let video_show = automata_ui::show_media::parse_video(&serde_json::json!({
             "path": "media/demo.mp4", "duration_ms": 1200,
             "poster": {"path": "media/poster.png"}
-        }))
-        .expect("video show parses");
+        }))?;
         assert_eq!(video_show.mime, "video/mp4");
         assert!(
             automata_ui::show_media::parse_image(&serde_json::json!({
@@ -7622,6 +7753,7 @@ line two
             }))
             .is_err()
         );
+        Ok(())
     }
 
     #[test]
@@ -7632,14 +7764,14 @@ line two
             "annotations": ["a"]
         });
         assert_eq!(gui_cell_key(&ok_cell), "id:cell-1");
-        assert!(!gui_cell_default_open(&ok_cell));
+        assert_eq!(gui_cell_default_open(&ok_cell), CellDefault::Collapsed);
         let summary = gui_cell_summary(&ok_cell);
         assert!(summary.contains("2 stdout lines"), "{summary}");
         assert!(summary.contains("result"), "{summary}");
         assert!(summary.contains("1 annotation"), "{summary}");
         let failed = json!({"type": "cell", "n": 4, "state": "error", "traceback": "boom"});
         assert_eq!(gui_cell_key(&failed), "cell:4");
-        assert!(gui_cell_default_open(&failed));
+        assert_eq!(gui_cell_default_open(&failed), CellDefault::Expanded);
         let snapshot = json!({
             "transcript": [ok_cell, failed],
             "terminals": [{
@@ -7653,14 +7785,14 @@ line two
             }]
         });
         let states = gui_snapshot_cell_states(&snapshot);
-        assert!(states.contains(&(String::from("id:cell-1"), false)));
-        assert!(states.contains(&(String::from("cell:4"), true)));
-        assert!(states.contains(&(String::from("run:main:run-ok"), false)));
-        assert!(states.contains(&(String::from("run:main:run-bad"), true)));
+        assert!(states.contains(&(String::from("id:cell-1"), CellDefault::Collapsed)));
+        assert!(states.contains(&(String::from("cell:4"), CellDefault::Expanded)));
+        assert!(states.contains(&(String::from("run:main:run-ok"), CellDefault::Collapsed)));
+        assert!(states.contains(&(String::from("run:main:run-bad"), CellDefault::Expanded)));
     }
 
     #[test]
-    fn cell_toggles_reset_on_session_switch() {
+    fn cell_toggles_reset_on_session_switch() -> Result<(), Box<dyn std::error::Error>> {
         let snapshot = json!({
             "session": {"id": "s1"},
             "transcript": [
@@ -7668,22 +7800,23 @@ line two
                 {"type": "cell", "id": "cell-2", "n": 2, "state": "error", "code": "boom()", "traceback": "bad"}
             ]
         });
-        let mut app = AutomataGui::from_snapshot(snapshot.clone()).expect("offline backend");
-        app.toggle_cell("id:cell-1", false);
-        assert!(app.cell_is_expanded("id:cell-1", false));
-        app.toggle_cell("id:cell-2", true);
-        assert!(!app.cell_is_expanded("id:cell-2", true));
+        let mut app = AutomataGui::from_snapshot(snapshot.clone())?;
+        app.toggle_cell("id:cell-1", CellDefault::Collapsed);
+        assert!(app.cell_is_expanded("id:cell-1", CellDefault::Collapsed));
+        app.toggle_cell("id:cell-2", CellDefault::Expanded);
+        assert!(!app.cell_is_expanded("id:cell-2", CellDefault::Expanded));
         app.toggle_all_cells(&snapshot);
-        assert!(app.cell_is_expanded("id:cell-1", false));
-        assert!(app.cell_is_expanded("id:cell-2", true));
+        assert!(app.cell_is_expanded("id:cell-1", CellDefault::Collapsed));
+        assert!(app.cell_is_expanded("id:cell-2", CellDefault::Expanded));
         app.toggle_all_cells(&snapshot);
-        assert!(!app.cell_is_expanded("id:cell-1", false));
-        assert!(!app.cell_is_expanded("id:cell-2", true));
-        app.toggle_cell("id:cell-1", false);
-        assert!(app.cell_is_expanded("id:cell-1", false));
+        assert!(!app.cell_is_expanded("id:cell-1", CellDefault::Collapsed));
+        assert!(!app.cell_is_expanded("id:cell-2", CellDefault::Expanded));
+        app.toggle_cell("id:cell-1", CellDefault::Collapsed);
+        assert!(app.cell_is_expanded("id:cell-1", CellDefault::Collapsed));
         app.snapshot = Some(json!({"session": {"id": "s2"}, "transcript": []}));
         app.sync_cell_session();
         assert!(app.expanded_cells.is_empty());
         assert!(app.collapsed_cells.is_empty());
+        Ok(())
     }
 }

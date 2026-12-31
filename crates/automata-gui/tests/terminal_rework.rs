@@ -82,10 +82,11 @@ fn make_harness(
 }
 
 #[test]
-fn gui_terminal_rework_tabs_replay_theme_motion_and_sizes() {
+fn gui_terminal_rework_tabs_replay_theme_motion_and_sizes() -> Result<(), Box<dyn std::error::Error>>
+{
     let mut snapshot = terminal_snapshot();
     snapshot["theme"] = json!("ayu-dark");
-    let app = AutomataGui::from_snapshot(snapshot).expect("offline backend");
+    let app = AutomataGui::from_snapshot(snapshot)?;
     let mut harness = make_harness(app, 1280.0, 1600.0, 1.0);
     harness.run_steps(3);
     harness.get_by_label("Terminals  2").click();
@@ -129,7 +130,7 @@ fn gui_terminal_rework_tabs_replay_theme_motion_and_sizes() {
     harness
         .get_all_by_label_contains("worker | running")
         .next()
-        .expect("worker terminal tab")
+        .ok_or("worker terminal tab")?
         .click();
     harness.run_steps(5);
     assert!(
@@ -147,7 +148,7 @@ fn gui_terminal_rework_tabs_replay_theme_motion_and_sizes() {
     harness
         .get_all_by_label_contains("main | idle | 2 unread")
         .next()
-        .expect("main terminal tab")
+        .ok_or("main terminal tab")?
         .click();
     harness.run_steps(3);
     assert!(
@@ -177,17 +178,18 @@ fn gui_terminal_rework_tabs_replay_theme_motion_and_sizes() {
     );
     harness.get_by_label("Reduce motion").click();
     harness.run();
+    Ok(())
 }
 
 #[test]
-fn gui_terminal_rework_keeps_controls_at_small_sizes() {
+fn gui_terminal_rework_keeps_controls_at_small_sizes() -> Result<(), Box<dyn std::error::Error>> {
     for (width, height, ppp) in [
         (1024.0, 700.0, 1.0),
         (800.0, 600.0, 1.0),
         (1280.0, 800.0, 1.5),
     ] {
         let mut small = make_harness(
-            AutomataGui::from_snapshot(terminal_snapshot()).expect("offline backend"),
+            AutomataGui::from_snapshot(terminal_snapshot())?,
             width,
             height,
             ppp,
@@ -200,15 +202,17 @@ fn gui_terminal_rework_keeps_controls_at_small_sizes() {
             );
         }
     }
+    Ok(())
 }
 
 #[test]
-fn gui_observer_has_no_mutation_controls_and_error_reconnect_is_visible() {
+fn gui_observer_has_no_mutation_controls_and_error_reconnect_is_visible()
+-> Result<(), Box<dyn std::error::Error>> {
     let mut snapshot = terminal_snapshot();
     snapshot["read_only"] = json!(true);
     snapshot["observer"] = json!(true);
     snapshot["error"] = json!("Connection lost: cached snapshot");
-    let app = AutomataGui::from_snapshot(snapshot).expect("offline backend");
+    let app = AutomataGui::from_snapshot(snapshot)?;
     let mut harness = make_harness(app, 1280.0, 800.0, 1.0);
     harness.run_steps(3);
     harness.get_by_label("Terminals  2").click();
@@ -250,4 +254,5 @@ fn gui_observer_has_no_mutation_controls_and_error_reconnect_is_visible() {
             >= 1,
         "observer terminal tabs remain visible"
     );
+    Ok(())
 }

@@ -39,8 +39,9 @@ fn snapshot() -> serde_json::Value {
 }
 
 #[test]
-fn gui_cells_collapse_and_show_context_renders_without_clicking() {
-    let app = AutomataGui::from_snapshot(snapshot()).expect("offline backend");
+fn gui_cells_collapse_and_show_context_renders_without_clicking()
+-> Result<(), Box<dyn std::error::Error>> {
+    let app = AutomataGui::from_snapshot(snapshot())?;
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1280.0, 1200.0))
         .build_ui_state(|ui, app| app.ui_contents(ui), app);
@@ -94,4 +95,5 @@ fn gui_cells_collapse_and_show_context_renders_without_clicking() {
         harness.get_all_by_label_contains("boom()").count() >= 1,
         "expand all reopens cells"
     );
+    Ok(())
 }

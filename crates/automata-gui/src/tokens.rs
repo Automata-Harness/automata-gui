@@ -261,10 +261,19 @@ pub fn focus_stroke(theme: &Theme) -> Stroke {
     Stroke::new(f32::from(ring.width_px), hex_colour(&ring.colour))
 }
 
+/// Motion preference applied to shared motion durations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MotionMode {
+    /// Use the requested motion speed.
+    Full,
+    /// Collapse every animation to zero duration.
+    Reduced,
+}
+
 /// Shared motion duration in milliseconds.
 #[must_use]
-pub fn motion_ms(speed: MotionSpeed, reduced_motion: bool) -> u16 {
-    motion_duration_ms(speed, reduced_motion)
+pub const fn motion_ms(speed: MotionSpeed, mode: MotionMode) -> u16 {
+    motion_duration_ms(speed, matches!(mode, MotionMode::Reduced))
 }
 
 /// Deterministic shared token snapshot for GUI parity tests.

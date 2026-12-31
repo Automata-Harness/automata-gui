@@ -32,7 +32,8 @@ fn snapshot() -> Value {
 }
 
 #[test]
-fn shared_ui_document_capabilities_and_fallback_for_gui() {
+fn shared_ui_document_capabilities_and_fallback_for_gui() -> Result<(), Box<dyn std::error::Error>>
+{
     let caps = ui_document_capabilities();
     assert_eq!(caps.surface, UiSurface::Gui);
     assert_eq!(caps.schema_versions, vec![1]);
@@ -40,7 +41,7 @@ fn shared_ui_document_capabilities_and_fallback_for_gui() {
     assert!(caps.unsupported.iter().any(|kind| kind == "scene-ref"));
     assert!(caps.fallback);
 
-    let resolved = resolve_ui_document(fixtures::CROSS_SURFACE, &snapshot()).expect("resolve");
+    let resolved = resolve_ui_document(fixtures::CROSS_SURFACE, &snapshot())?;
     assert_eq!(resolved.schema_version, 1);
     assert_eq!(resolved.surface, caps.surface);
     assert_eq!(resolved.fallback_count(), 1);
@@ -57,21 +58,24 @@ fn shared_ui_document_capabilities_and_fallback_for_gui() {
         ResolvedNode::Fallback { text, .. } => panic!("unexpected root fallback: {text}"),
     }
 
-    let tabs = resolve_ui_document(fixtures::SESSION_TABS, &snapshot()).expect("tabs");
+    let tabs = resolve_ui_document(fixtures::SESSION_TABS, &snapshot())?;
     assert!(!tabs.has_fallback());
     assert_eq!(tabs.root.id(), "workspace.tabs");
     assert_eq!(tabs.root.kind(), automata_ui::document::Intrinsic::TabStrip);
 
     let error = resolve_ui_document(fixtures::INVALID_UNKNOWN_FIELD, &snapshot())
-        .expect_err("negative fixture");
+        .err()
+        .ok_or("negative fixture")?;
     assert_eq!(error.code(), "document.unknown_field");
+    Ok(())
 }
 
 #[test]
-fn shared_region_document_covers_every_region_and_overlay_changes_gui_resolution() {
+fn shared_region_document_covers_every_region_and_overlay_changes_gui_resolution()
+-> Result<(), Box<dyn std::error::Error>> {
     use automata_ui::regions::{DISPLAYED_REGIONS, merge_overlay, overlay_from_nodes};
 
-    let resolved = resolve_ui_document(fixtures::REGIONS, &snapshot()).expect("regions resolve");
+    let resolved = resolve_ui_document(fixtures::REGIONS, &snapshot())?;
     assert_eq!(resolved.fallback_count(), 0);
     let mut ids = Vec::new();
     walk_node(&resolved.root, &mut ids);
@@ -97,12 +101,11 @@ fn shared_region_document_covers_every_region_and_overlay_changes_gui_resolution
         "kind": "text",
         "text": "GUIAPPENDED"
     }));
-    let overlay = overlay_from_nodes(&Value::Array(nodes)).expect("overlay nodes");
-    let merged = merge_overlay(&overlay).expect("merged region");
+    let overlay = overlay_from_nodes(&Value::Array(nodes))?;
+    let merged = merge_overlay(&overlay)?;
     let mut snapshot = snapshot();
-    snapshot["ui_document"] = serde_json::to_value(&merged.document).expect("document");
-    let rendered =
-        automata_gui::resolve_snapshot_ui_document(&snapshot).expect("gui resolve merged");
+    snapshot["ui_document"] = serde_json::to_value(&merged.document)?;
+    let rendered = automata_gui::resolve_snapshot_ui_document(&snapshot)?;
     let mut rendered_ids = Vec::new();
     walk_node(&rendered.root, &mut rendered_ids);
     for (index, spec) in DISPLAYED_REGIONS.iter().enumerate() {
@@ -112,7 +115,7 @@ fn shared_region_document_covers_every_region_and_overlay_changes_gui_resolution
         assert_eq!(text.get(spec.id).map(String::as_str), Some(marker.as_str()));
     }
     assert!(rendered_ids.iter().any(|id| id == "plugin.gui_extra"));
-    let app = automata_gui::AutomataGui::from_snapshot(snapshot).expect("offline backend");
+    let app = automata_gui::AutomataGui::from_snapshot(snapshot)?;
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1280.0, 800.0))
         .build_ui_state(|ui, app| app.ui_contents(ui), app);
@@ -136,7 +139,8 @@ fn shared_region_document_covers_every_region_and_overlay_changes_gui_resolution
         {"id": "auth.prompt", "kind": "input", "text": "claimed"}
     ]));
     assert_eq!(
-        protected.expect_err("protected region refused").code(),
+        protected.err().ok_or("protected region refused")?.code(),
         "document.protected_region"
     );
+    Ok(())
 }

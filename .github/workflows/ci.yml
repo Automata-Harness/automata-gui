@@ -59,13 +59,6 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Debug secret presence
-        env:
-          A: ${{ secrets.AUTOMATA_APP_ID }}
-          K: ${{ secrets.AUTOMATA_APP_PRIVATE_KEY }}
-          T: ${{ secrets.AUTOMATA_SUBMODULE_TOKEN }}
-        run: |
-          echo "A_LEN=${#A} K_LEN=${#K} T_LEN=${#T}"
       - name: CI config, gate inventory, labels and checker self-tests
         run: bash scripts/gates/config.sh
 

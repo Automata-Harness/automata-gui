@@ -19,6 +19,9 @@ import tomllib
 
 ATTRIBUTE = re.compile(r"#!?\[(allow|expect)\((?P<lints>[^]]*)\)\]", re.DOTALL)
 DEFAULT_SKIP = {"target", ".git"}
+NL = chr(10)
+BACKSLASH = chr(92)
+QUOTE = chr(34)
 
 
 def lint_names(lints: str) -> list[str]:
@@ -32,6 +35,24 @@ def lint_names(lints: str) -> list[str]:
     return names
 
 
+def in_comment_or_literal(text: str, offset: int) -> bool:
+    """Return whether an offset sits in a line comment or quoted literal."""
+    line_start = text.rfind(NL, 0, offset) + 1
+    prefix = text[line_start:offset]
+    if prefix.lstrip().startswith(("//", "/*", "*")):
+        return True
+    quotes = 0
+    escaped = False
+    for char in prefix:
+        if escaped:
+            escaped = False
+        elif char == BACKSLASH:
+            escaped = True
+        elif char == QUOTE:
+            quotes += 1
+    return quotes % 2 == 1
+
+
 def scan(root: pathlib.Path, skip: set[str]) -> collections.Counter[tuple[str, str]]:
     """Count allow/expect attributes per relative file and lint."""
     counts: collections.Counter[tuple[str, str]] = collections.Counter()
@@ -43,6 +64,8 @@ def scan(root: pathlib.Path, skip: set[str]) -> collections.Counter[tuple[str, s
         except OSError:
             continue
         for match in ATTRIBUTE.finditer(text):
+            if in_comment_or_literal(text, match.start()):
+                continue
             for name in lint_names(match.group("lints")):
                 counts[(path.relative_to(root).as_posix(), name)] += 1
     return counts
@@ -55,17 +78,19 @@ def load_baseline(path: pathlib.Path) -> dict[str, dict[str, int]]:
     data = tomllib.loads(path.read_text(encoding="utf-8"))
     files = data.get("files", {})
     if not isinstance(files, dict):
-        raise ValueError(f"{path}: [files] must be a table")
+        message = f"{path}: [files] must be a table"
+        raise TypeError(message)
     baseline: dict[str, dict[str, int]] = {}
     for file_name, lints in files.items():
         if not isinstance(file_name, str) or not isinstance(lints, dict):
-            raise ValueError(f"{path}: malformed baseline entry")
+            message = f"{path}: malformed baseline entry"
+            raise TypeError(message)
         baseline[file_name] = {
             str(name): int(count)
             for name, count in lints.items()
             if isinstance(name, str) and isinstance(count, int)
         }
-    return baseline
+    return dict(baseline)
 
 
 def problems(
@@ -89,16 +114,18 @@ def render_baseline(counts: collections.Counter[tuple[str, str]]) -> str:
     lines = ["[files]"]
     for file_name in sorted(grouped):
         lines.append(f'[files."{file_name}"]')
-        for lint in sorted(grouped[file_name]):
-            lines.append(f"{lint} = {grouped[file_name][lint]}")
+        lines.extend(
+            f"{lint} = {grouped[file_name][lint]}"
+            for lint in sorted(grouped[file_name])
+        )
         lines.append("")
-    return "\n".join(lines).rstrip() + "\n"
+    return NL.join(lines).rstrip() + NL
 
 
 def main() -> int:
     """Run the scan, write a baseline, or compare against one."""
     parser = argparse.ArgumentParser()
-    parser.add_argument("--root", type=pathlib.Path, default=pathlib.Path("."))
+    parser.add_argument("--root", type=pathlib.Path, default=pathlib.Path())
     parser.add_argument("--baseline", type=pathlib.Path)
     parser.add_argument("--write-baseline", action="store_true")
     parser.add_argument("--skip", action="append", default=[])
@@ -120,7 +147,7 @@ def main() -> int:
             return 0
         baseline = load_baseline(args.baseline) if args.baseline else {}
         found = problems(counts, baseline)
-    except (OSError, ValueError, tomllib.TOMLDecodeError) as error:
+    except (OSError, ValueError, TypeError, tomllib.TOMLDecodeError) as error:
         print(f"lint-policy: {error}", file=sys.stderr)
         return 2
     if found:

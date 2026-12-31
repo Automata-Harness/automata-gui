@@ -3,7 +3,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 # The web crate embeds generated frontend files; build the sibling daemon web bundle first.
-DAEMON_WEB="$ROOT/../automata-daemon/scripts/build-web.sh"
+DAEMON_WEB="$ROOT/../replen-daemon/scripts/build-web.sh"
 if [ -x "$DAEMON_WEB" ]; then
     bash "$DAEMON_WEB"
 fi

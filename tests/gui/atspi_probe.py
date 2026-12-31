@@ -1,4 +1,4 @@
-"""AT-SPI accessible-tree probe for the pure-Rust automata-gui."""
+"""AT-SPI accessible-tree probe for the pure-Rust replen-gui."""
 
 import json
 import sys
@@ -46,7 +46,7 @@ def main():
                 continue
             name = app.get_name() or ""
             apps.append(name)
-            if "automata" in name.lower():
+            if "replen" in name.lower():
                 nodes = []
                 collect(app, nodes)
                 texts = [item["name"] for item in nodes if item["name"]]
@@ -84,7 +84,7 @@ def main():
                     )
                     sys.exit(0)
         time.sleep(0.2)
-    print(json.dumps({"error": "Automata AT-SPI application not found", "apps": apps}))
+    print(json.dumps({"error": "Replen AT-SPI application not found", "apps": apps}))
     sys.exit(1)
 
 

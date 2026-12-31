@@ -3,36 +3,36 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 TARGET="${CARGO_TARGET_DIR:-$ROOT/target}"
-export AUTOMATA_TARGET_DIR="$TARGET"
+export REPLEN_TARGET_DIR="$TARGET"
 export TARGET
-cargo build -q -p automata-gui
-WEB="${AUTOMATA_WEB:-$TARGET/debug/automata-web}"
+cargo build -q -p replen-gui
+WEB="${REPLEN_WEB:-$TARGET/debug/replen-web}"
 if [ ! -x "$WEB" ]; then
-    for manifest in "$ROOT/../automata-daemon/Cargo.toml" "$ROOT/components/daemon/Cargo.toml" "$ROOT/../daemon/Cargo.toml"; do
+    for manifest in "$ROOT/../replen-daemon/Cargo.toml" "$ROOT/components/daemon/Cargo.toml" "$ROOT/../daemon/Cargo.toml"; do
         if [ -f "$manifest" ]; then
-            CARGO_TARGET_DIR="$TARGET" cargo build -q --manifest-path "$manifest" -p automata-web
+            CARGO_TARGET_DIR="$TARGET" cargo build -q --manifest-path "$manifest" -p replen-web
             break
         fi
     done
 fi
 [ -x "$WEB" ] || {
-    echo "run.sh: automata-web binary missing; set AUTOMATA_WEB" >&2
+    echo "run.sh: replen-web binary missing; set REPLEN_WEB" >&2
     exit 2
 }
-export AUTOMATA_WEB="$WEB"
+export REPLEN_WEB="$WEB"
 PORT="$(node -e "const net=require('net');const s=net.createServer();s.listen(0,'127.0.0.1',()=>{console.log(s.address().port);s.close()})")"
 mkdir -p tests/gui/artifacts
 xvfb-run -a -s "-screen 0 1440x900x24" bash -c '
   set -euo pipefail
-  "$AUTOMATA_WEB" --port '"$PORT"' --step-ms 30 >/tmp/automata-gui-backend.log 2>&1 &
+  "$REPLEN_WEB" --port '"$PORT"' --step-ms 30 >/tmp/replen-gui-backend.log 2>&1 &
   SERVER=$!
   GUI=""
   cleanup() { kill "$SERVER" 2>/dev/null || true; if [ -n "$GUI" ]; then kill "$GUI" 2>/dev/null || true; fi; }
   trap cleanup EXIT
   curl --retry 30 --retry-connrefused --retry-delay 0 -sf http://127.0.0.1:'"$PORT"'/api/health >/dev/null
-  env -u WAYLAND_DISPLAY -u NO_COLOR WINIT_UNIX_BACKEND=x11 "$TARGET/debug/automata-gui" --backend http://127.0.0.1:'"$PORT"' >/tmp/automata-gui.log 2>&1 &
+  env -u WAYLAND_DISPLAY -u NO_COLOR WINIT_UNIX_BACKEND=x11 "$TARGET/debug/replen-gui" --backend http://127.0.0.1:'"$PORT"' >/tmp/replen-gui.log 2>&1 &
   GUI=$!
-  WIN="$(timeout 15 xdotool search --sync --onlyvisible --name "^Automata$" | head -1)"
+  WIN="$(timeout 15 xdotool search --sync --onlyvisible --name "^Replen$" | head -1)"
   test -n "$WIN"
   import -window "$WIN" '"$ROOT"'/tests/gui/artifacts/gui-showcase.png
   # Sidebar toggle via session button click.
@@ -71,17 +71,17 @@ xvfb-run -a -s "-screen 0 1440x900x24" bash -c '
 PORT2="$(node -e "const net=require('net');const s=net.createServer();s.listen(0,'127.0.0.1',()=>{console.log(s.address().port);s.close()})")"
 xvfb-run -a -s "-screen 0 1440x900x24" bash -c '
   set -euo pipefail
-  "$AUTOMATA_WEB" --port '"$PORT2"' --step-ms 30 >/tmp/automata-gui-backend-matrix.log 2>&1 &
+  "$REPLEN_WEB" --port '"$PORT2"' --step-ms 30 >/tmp/replen-gui-backend-matrix.log 2>&1 &
   SERVER=$!
   GUI=""
   cleanup() { kill "$SERVER" 2>/dev/null || true; if [ -n "$GUI" ]; then kill "$GUI" 2>/dev/null || true; fi; }
   trap cleanup EXIT
   curl --retry 30 --retry-connrefused --retry-delay 0 -sf http://127.0.0.1:'"$PORT2"'/api/health >/dev/null
-  curl -sf -X POST -H "Content-Type: application/json" -H "X-Automata-UI: 1" -d "{\"type\":\"reset\",\"scenario\":\"terminal\"}" http://127.0.0.1:'"$PORT2"'/api/action >/dev/null
+  curl -sf -X POST -H "Content-Type: application/json" -H "X-Replen-UI: 1" -d "{\"type\":\"reset\",\"scenario\":\"terminal\"}" http://127.0.0.1:'"$PORT2"'/api/action >/dev/null
   start_gui() {
-    env -u WAYLAND_DISPLAY -u NO_COLOR WINIT_UNIX_BACKEND=x11 "$@" "'"$TARGET"'/debug/automata-gui" --backend http://127.0.0.1:'"$PORT2"' >/tmp/automata-gui-matrix.log 2>&1 &
+    env -u WAYLAND_DISPLAY -u NO_COLOR WINIT_UNIX_BACKEND=x11 "$@" "'"$TARGET"'/debug/replen-gui" --backend http://127.0.0.1:'"$PORT2"' >/tmp/replen-gui-matrix.log 2>&1 &
     GUI=$!
-    WIN="$(timeout 15 xdotool search --sync --onlyvisible --name "^Automata$" | head -1)"
+    WIN="$(timeout 15 xdotool search --sync --onlyvisible --name "^Replen$" | head -1)"
     test -n "$WIN"
   }
   stop_gui() {
@@ -89,7 +89,7 @@ xvfb-run -a -s "-screen 0 1440x900x24" bash -c '
     wait "$GUI" 2>/dev/null || true
     GUI=""
   }
-  start_gui AUTOMATA_GUI_THEME=ayu-dark
+  start_gui REPLEN_GUI_THEME=ayu-dark
   import -window "$WIN" "'"$ROOT"'/tests/gui/artifacts/gui-terminal-owner.png"
   xdotool windowsize "$WIN" 1024 700
   import -window "$WIN" "'"$ROOT"'/tests/gui/artifacts/gui-1024x700.png"
@@ -97,13 +97,13 @@ xvfb-run -a -s "-screen 0 1440x900x24" bash -c '
   import -window "$WIN" "'"$ROOT"'/tests/gui/artifacts/gui-800x600.png"
   xdotool windowsize "$WIN" 1280 800
   stop_gui
-  start_gui AUTOMATA_GUI_THEME=ayu-light
+  start_gui REPLEN_GUI_THEME=ayu-light
   import -window "$WIN" "'"$ROOT"'/tests/gui/artifacts/gui-theme-ayu-light.png"
   stop_gui
-  start_gui AUTOMATA_GUI_THEME=ayu-light AUTOMATA_REDUCED_MOTION=1 AUTOMATA_GUI_OBSERVER=1
+  start_gui REPLEN_GUI_THEME=ayu-light REPLEN_REDUCED_MOTION=1 REPLEN_GUI_OBSERVER=1
   import -window "$WIN" "'"$ROOT"'/tests/gui/artifacts/gui-observer-reduced-motion.png"
   stop_gui
-  start_gui WINIT_X11_SCALE_FACTOR=1.5 AUTOMATA_GUI_THEME=ayu-dark
+  start_gui WINIT_X11_SCALE_FACTOR=1.5 REPLEN_GUI_THEME=ayu-dark
   import -window "$WIN" "'"$ROOT"'/tests/gui/artifacts/gui-dpi-1.5.png"
   stop_gui
   test -s '"$ROOT"'/tests/gui/artifacts/gui-terminal-owner.png

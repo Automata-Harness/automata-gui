@@ -1,6 +1,6 @@
-# automata-gui - project facts
+# replen-gui - project facts
 
-Read `~/workspace/automata/AGENTS.md` first; global policy is
+Read `~/workspace/replen/AGENTS.md` first; global policy is
 `~/.config/opencode/AGENTS.md`.
 
 Native GUI. Gate runs the sibling web build when present, then cargo checks. Interactive tests `tests/gui/{run,autostart,wayland}.sh` need Xvfb, xdotool, ImageMagick and built daemon/web/sandbox binaries.

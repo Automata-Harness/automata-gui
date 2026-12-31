@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 #![recursion_limit = "256"]
 
-use automata_gui::AutomataGui;
 use egui_kittest::{Harness, kittest::Queryable};
+use replen_gui::ReplenGui;
 use serde_json::{Value, json};
 
 fn terminal_snapshot() -> Value {
@@ -69,12 +69,7 @@ fn terminal_snapshot() -> Value {
         ]
     })
 }
-fn make_harness(
-    app: AutomataGui,
-    width: f32,
-    height: f32,
-    ppp: f32,
-) -> Harness<'static, AutomataGui> {
+fn make_harness(app: ReplenGui, width: f32, height: f32, ppp: f32) -> Harness<'static, ReplenGui> {
     Harness::builder()
         .with_size(egui::vec2(width, height))
         .with_pixels_per_point(ppp)
@@ -86,7 +81,7 @@ fn gui_terminal_rework_tabs_replay_theme_motion_and_sizes() -> Result<(), Box<dy
 {
     let mut snapshot = terminal_snapshot();
     snapshot["theme"] = json!("ayu-dark");
-    let app = AutomataGui::from_snapshot(snapshot)?;
+    let app = ReplenGui::from_snapshot(snapshot)?;
     let mut harness = make_harness(app, 1280.0, 1600.0, 1.0);
     harness.run_steps(3);
     harness.get_by_label("Terminals  2").click();
@@ -189,7 +184,7 @@ fn gui_terminal_rework_keeps_controls_at_small_sizes() -> Result<(), Box<dyn std
         (1280.0, 800.0, 1.5),
     ] {
         let mut small = make_harness(
-            AutomataGui::from_snapshot(terminal_snapshot())?,
+            ReplenGui::from_snapshot(terminal_snapshot())?,
             width,
             height,
             ppp,
@@ -212,7 +207,7 @@ fn gui_observer_has_no_mutation_controls_and_error_reconnect_is_visible()
     snapshot["read_only"] = json!(true);
     snapshot["observer"] = json!(true);
     snapshot["error"] = json!("Connection lost: cached snapshot");
-    let app = AutomataGui::from_snapshot(snapshot)?;
+    let app = ReplenGui::from_snapshot(snapshot)?;
     let mut harness = make_harness(app, 1280.0, 800.0, 1.0);
     harness.run_steps(3);
     harness.get_by_label("Terminals  2").click();

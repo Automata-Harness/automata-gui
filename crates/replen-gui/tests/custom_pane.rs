@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use automata_gui::AutomataGui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
+use replen_gui::ReplenGui;
 use serde_json::json;
 
 fn snapshot_with_pane(pane: serde_json::Value) -> serde_json::Value {
-    let mut snapshot = automata_web::test_state(0).snapshot();
+    let mut snapshot = replen_web::test_state(0).snapshot();
     snapshot["plugin_pane"] = pane;
     snapshot
 }
 
-fn open_plugins(app: AutomataGui) -> Harness<'static, AutomataGui> {
+fn open_plugins(app: ReplenGui) -> Harness<'static, ReplenGui> {
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1280.0, 800.0))
         .build_ui_state(|ui, app| app.ui_contents(ui), app);
@@ -37,7 +37,7 @@ fn custom_pane_canvas_and_scene_render_in_gui_plugins_tab() -> Result<(), Box<dy
             "render": {"kind": "canvas", "width": 8, "height": 2, "rows": ["  ▃  ▅  ", "▁██▁██▁ "]}
         }
     }));
-    let harness = open_plugins(AutomataGui::from_snapshot(snapshot)?);
+    let harness = open_plugins(ReplenGui::from_snapshot(snapshot)?);
     assert!(harness.get_all_by_label_contains("Activity chart").count() >= 1);
     assert!(harness.get_all_by_label_contains("▁██▁██▁").count() >= 1);
     assert!(harness.get_all_by_label_contains("focus").count() >= 1);
@@ -57,7 +57,7 @@ fn custom_pane_canvas_and_scene_render_in_gui_plugins_tab() -> Result<(), Box<dy
             ]}
         }
     }));
-    let harness = open_plugins(AutomataGui::from_snapshot(snapshot)?);
+    let harness = open_plugins(ReplenGui::from_snapshot(snapshot)?);
     assert!(harness.get_all_by_label_contains("Scene pane").count() >= 1);
     assert!(harness.get_all_by_label_contains("75% chart").count() >= 1);
     Ok(())
@@ -76,7 +76,7 @@ fn custom_pane_invalid_or_unsupported_html_falls_back_without_script_content()
             "render": {"kind": "html", "html": "<div>safe web only</div>"}
         }
     }));
-    let harness = open_plugins(AutomataGui::from_snapshot(unsupported)?);
+    let harness = open_plugins(ReplenGui::from_snapshot(unsupported)?);
     assert!(
         harness
             .get_all_by_label_contains("Diagram fallback")
@@ -96,7 +96,7 @@ fn custom_pane_invalid_or_unsupported_html_falls_back_without_script_content()
             "render": {"kind": "html", "html": "<script>alert(1)</script>"}
         }
     }));
-    let harness = open_plugins(AutomataGui::from_snapshot(hostile)?);
+    let harness = open_plugins(ReplenGui::from_snapshot(hostile)?);
     assert!(
         harness
             .get_all_by_label_contains("Custom pane unavailable: pane.forbidden_html")
@@ -115,7 +115,7 @@ fn custom_pane_invalid_or_unsupported_html_falls_back_without_script_content()
             "render": {"kind": "canvas", "width": 64, "height": 24, "rows": ["x".repeat(65)]}
         }
     }));
-    let harness = open_plugins(AutomataGui::from_snapshot(oversized)?);
+    let harness = open_plugins(ReplenGui::from_snapshot(oversized)?);
     assert!(
         harness
             .get_all_by_label_contains("Custom pane unavailable: pane.oversized")

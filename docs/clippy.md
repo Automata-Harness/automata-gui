@@ -15,7 +15,7 @@
 
 ## Removed suppressions
 
-The strict pass removed the crate-level allow blocks (automata-gui), the
+The strict pass removed the crate-level allow blocks (replen-gui), the
 per-site and test allow blocks, and the workspace allows. The measured
 baseline was 140 findings with the crate allow lists removed.
 `clippy::redundant_clone` has no allow in this workspace.

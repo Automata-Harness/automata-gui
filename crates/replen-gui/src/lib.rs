@@ -1,7 +1,7 @@
-//! Pure-Rust egui GUI for Automata.
+//! Pure-Rust egui GUI for Replen.
 //!
 //! The GUI consumes the same snapshot/action backend as the TUI and web
-//! frontend and uses the shared `automata-ui` theme roles. It is built on
+//! frontend and uses the shared `replen-ui` theme roles. It is built on
 //! eframe/egui with AccessKit accessibility and no Python or Qt runtime.
 
 pub mod tokens;
@@ -9,13 +9,13 @@ pub mod tokens;
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
-use automata_ui::custom_pane::{CustomPaneSpec, PanePrimitive, PaneRender, parse_custom_pane};
-use automata_ui::document::{
+use eframe::egui::{self, Color32, RichText};
+use replen_ui::custom_pane::{CustomPaneSpec, PanePrimitive, PaneRender, parse_custom_pane};
+use replen_ui::document::{
     ActionId, DocumentError, Intrinsic, ResolvedDocument, ResolvedItem, ResolvedNode, Scalar,
     SurfaceFeatures, UiDocument, UiSurface,
 };
-use automata_ui::net::BackendClient;
-use eframe::egui::{self, Color32, RichText};
+use replen_ui::net::BackendClient;
 use serde_json::{Value, json};
 
 /// Toggleable side panels.
@@ -156,7 +156,7 @@ enum CodePresentation {
 }
 
 /// Application state.
-pub struct AutomataGui {
+pub struct ReplenGui {
     client: BackendClient,
     snapshot: Option<Value>,
     draft: String,
@@ -216,7 +216,7 @@ fn gui_style_name(snapshot: &Value) -> &str {
                 .iter()
                 .any(|style| style.get("name").and_then(Value::as_str) == Some(requested))
         });
-    if custom && !automata_ui::is_retired_style_name(requested) {
+    if custom && !replen_ui::is_retired_style_name(requested) {
         requested
     } else {
         "pulse"
@@ -403,7 +403,7 @@ fn gui_style_choices(snapshot: &Value) -> Vec<(String, String)> {
             let Some(name) = style.get("name").and_then(Value::as_str) else {
                 continue;
             };
-            if automata_ui::is_retired_style_name(name) {
+            if replen_ui::is_retired_style_name(name) {
                 continue;
             }
             let label = style
@@ -428,7 +428,7 @@ fn gui_style_theme(name: &str) -> Option<&'static str> {
     }
 }
 
-fn gui_resolved_theme(snapshot: &Value) -> automata_ui::Theme {
+fn gui_resolved_theme(snapshot: &Value) -> replen_ui::Theme {
     let style = gui_style_name(snapshot);
     let theme_name = snapshot
         .get("theme")
@@ -445,7 +445,7 @@ fn gui_resolved_theme(snapshot: &Value) -> automata_ui::Theme {
 }
 
 fn initial_workspace_view() -> String {
-    match std::env::var("AUTOMATA_GUI_VIEW")
+    match std::env::var("REPLEN_GUI_VIEW")
         .ok()
         .filter(|value| !value.is_empty())
         .as_deref()
@@ -461,7 +461,7 @@ fn initial_workspace_view() -> String {
 }
 
 fn initial_terminal_selection() -> Option<String> {
-    std::env::var("AUTOMATA_GUI_TERMINAL")
+    std::env::var("REPLEN_GUI_TERMINAL")
         .ok()
         .filter(|value| !value.is_empty())
 }
@@ -473,7 +473,7 @@ fn gui_preferences_path() -> Option<std::path::PathBuf> {
         .or_else(|| {
             std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".config"))
         })?;
-    Some(base.join("automata").join("gui").join("preferences.toml"))
+    Some(base.join("replen").join("gui").join("preferences.toml"))
 }
 
 fn load_style_preference() -> Option<String> {
@@ -502,7 +502,7 @@ fn save_style_preference(style: &str) {
 }
 
 fn apply_gui_env_overrides(snapshot: &mut Value) {
-    if let Some(style) = std::env::var("AUTOMATA_GUI_STYLE")
+    if let Some(style) = std::env::var("REPLEN_GUI_STYLE")
         .ok()
         .filter(|value| !value.is_empty())
     {
@@ -513,13 +513,13 @@ fn apply_gui_env_overrides(snapshot: &mut Value) {
         let resolved = gui_style_name(snapshot).to_owned();
         snapshot["style"] = json!(resolved);
     }
-    if let Some(theme) = std::env::var("AUTOMATA_GUI_THEME")
+    if let Some(theme) = std::env::var("REPLEN_GUI_THEME")
         .ok()
         .filter(|value| !value.is_empty())
     {
         snapshot["theme"] = json!(theme);
     }
-    if std::env::var("AUTOMATA_GUI_OBSERVER").is_ok_and(|value| value == "1") {
+    if std::env::var("REPLEN_GUI_OBSERVER").is_ok_and(|value| value == "1") {
         snapshot["read_only"] = json!(true);
         snapshot["observer"] = json!(true);
     }
@@ -533,7 +533,7 @@ struct GuiRewind {
     preview: String,
 }
 
-impl AutomataGui {
+impl ReplenGui {
     fn panel_open(&self, panel: Panel) -> bool {
         self.open_panels.contains(&panel)
     }
@@ -568,7 +568,7 @@ impl AutomataGui {
     #[must_use]
     pub fn new(client: BackendClient) -> Self {
         let mut snapshot = client.state().ok();
-        let env_style = std::env::var("AUTOMATA_GUI_STYLE")
+        let env_style = std::env::var("REPLEN_GUI_STYLE")
             .ok()
             .filter(|value| !value.is_empty());
         if let Some(snapshot) = snapshot.as_mut() {
@@ -592,8 +592,7 @@ impl AutomataGui {
             }
             apply_gui_env_overrides(snapshot);
         }
-        let reduced_motion =
-            std::env::var("AUTOMATA_REDUCED_MOTION").is_ok_and(|value| value == "1");
+        let reduced_motion = std::env::var("REPLEN_REDUCED_MOTION").is_ok_and(|value| value == "1");
         let cell_session = snapshot
             .as_ref()
             .and_then(|value| value.get("session"))
@@ -652,7 +651,7 @@ impl AutomataGui {
     /// # Errors
     ///
     /// Returns an error when the loopback backend URL cannot be parsed.
-    pub fn from_snapshot(mut snapshot: Value) -> Result<Self, automata_ui::net::BackendError> {
+    pub fn from_snapshot(mut snapshot: Value) -> Result<Self, replen_ui::net::BackendError> {
         apply_gui_env_overrides(&mut snapshot);
         let client = BackendClient::parse("http://127.0.0.1:9")?;
         let mut app = Self::new(client);
@@ -902,7 +901,7 @@ impl AutomataGui {
         &mut self,
         ctx: Option<&egui::Context>,
         snapshot: &Value,
-        entry: &automata_ui::slash::SlashEntry,
+        entry: &replen_ui::slash::SlashEntry,
         args: &str,
     ) -> bool {
         if let Some(id) = &entry.plugin_id {
@@ -929,11 +928,11 @@ impl AutomataGui {
         if prompt.is_empty() {
             return;
         }
-        if let Some((token, args)) = automata_ui::slash::split_input(&prompt) {
+        if let Some((token, args)) = replen_ui::slash::split_input(&prompt) {
             if let Some(command) =
-                automata_ui::slash::find_builtin(automata_ui::slash::SlashSurface::Gui, token)
+                replen_ui::slash::find_builtin(replen_ui::slash::SlashSurface::Gui, token)
             {
-                let entry = automata_ui::slash::SlashEntry {
+                let entry = replen_ui::slash::SlashEntry {
                     name: command.name.to_owned(),
                     aliases: command
                         .aliases
@@ -2204,7 +2203,7 @@ pub fn terminal_view_lines(snapshot: &Value) -> Vec<String> {
 pub fn resolve_snapshot_ui_document(snapshot: &Value) -> Result<ResolvedDocument, DocumentError> {
     let document = match snapshot.get("ui_document").filter(|value| !value.is_null()) {
         Some(value) => UiDocument::parse_value(value)?,
-        None => UiDocument::parse_str(automata_ui::document::fixtures::RESPONSIVE_PANELS)?,
+        None => UiDocument::parse_str(replen_ui::document::fixtures::RESPONSIVE_PANELS)?,
     };
     document.resolve(snapshot, &SurfaceFeatures::new(UiSurface::Gui))
 }
@@ -2297,19 +2296,19 @@ fn plugin_command_for_input(ctx: &egui::Context, snapshot: Option<&Value>) -> Op
     })
 }
 
-impl eframe::App for AutomataGui {
+impl eframe::App for ReplenGui {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.ui_contents(ui);
     }
 }
 
-impl AutomataGui {
+impl ReplenGui {
     /// Render the full application UI into `ui` (shared by eframe and kittest).
     fn render_topbar(
         &mut self,
         ui: &mut egui::Ui,
         snapshot: &Value,
-        theme: &automata_ui::Theme,
+        theme: &replen_ui::Theme,
         status: &str,
         paused: PauseState,
         access: AccessMode,
@@ -2335,7 +2334,7 @@ impl AutomataGui {
                         .strong()
                         .color(tokens::colour(theme, "accent")),
                 );
-                ui.label(RichText::new("automata / harness").monospace().strong());
+                ui.label(RichText::new("replen / harness").monospace().strong());
                 ui.separator();
                 let session = snapshot.get("session").cloned().unwrap_or(Value::Null);
                 ui.label(RichText::new(text(&session, "title")).strong());
@@ -2351,7 +2350,7 @@ impl AutomataGui {
         &mut self,
         ui: &mut egui::Ui,
         snapshot: &Value,
-        theme: &automata_ui::Theme,
+        theme: &replen_ui::Theme,
         status: &str,
         paused: PauseState,
         access: AccessMode,
@@ -2386,7 +2385,7 @@ impl AutomataGui {
                 }
             });
         let current_theme = gui_resolved_theme(snapshot);
-        let catalog = automata_ui::ThemeCatalog::bundled();
+        let catalog = replen_ui::ThemeCatalog::bundled();
         let themes = catalog.themes();
         let next_theme = themes
             .iter()
@@ -2442,8 +2441,8 @@ impl AutomataGui {
             .default_size(226.0)
             .resizable(false)
             .show(ui, |ui| {
-                ui.heading(RichText::new("automata").monospace());
-                ui.label(RichText::new("automata-workspace").small());
+                ui.heading(RichText::new("replen").monospace());
+                ui.label(RichText::new("replen-workspace").small());
                 if !access.is_observer() && ui.button("+ New session").clicked() {
                     self.act(serde_json::json!({"type": "new_session"}));
                 }
@@ -2673,7 +2672,7 @@ impl AutomataGui {
     }
 
     fn render_inspector_plugins(&mut self, ui: &mut egui::Ui, snapshot: &Value) {
-        ui.label(RichText::new("Automata UI plugins").small().weak());
+        ui.label(RichText::new("Replen UI plugins").small().weak());
         if let Some(custom) = snapshot
             .get("plugin_pane")
             .and_then(|pane| pane.get("custom_pane"))
@@ -3095,7 +3094,7 @@ impl AutomataGui {
         &mut self,
         ui: &mut egui::Ui,
         snapshot: &Value,
-        theme: &automata_ui::Theme,
+        theme: &replen_ui::Theme,
         status: &str,
         paused: PauseState,
         access: AccessMode,
@@ -3236,7 +3235,7 @@ impl AutomataGui {
 
     fn render_slash_popup(
         ui: &mut egui::Ui,
-        entries: &[automata_ui::slash::SlashEntry],
+        entries: &[replen_ui::slash::SlashEntry],
         slash_index: usize,
     ) -> Option<usize> {
         if entries.is_empty() {
@@ -3265,7 +3264,7 @@ impl AutomataGui {
         ui: &mut egui::Ui,
         snapshot: &Value,
         state: SubmitState,
-        slash_entries: &[automata_ui::slash::SlashEntry],
+        slash_entries: &[replen_ui::slash::SlashEntry],
     ) {
         ui.horizontal(|ui| {
             let response = ui.add(
@@ -3413,7 +3412,7 @@ impl AutomataGui {
         &mut self,
         ui: &mut egui::Ui,
         snapshot: &Value,
-        theme: &automata_ui::Theme,
+        theme: &replen_ui::Theme,
         access: AccessMode,
     ) {
         egui::CentralPanel::default().show(ui, |ui| {
@@ -3455,7 +3454,7 @@ impl AutomataGui {
         &mut self,
         ui: &mut egui::Ui,
         snapshot: &Value,
-        theme: &automata_ui::Theme,
+        theme: &replen_ui::Theme,
         access: AccessMode,
         active_view: &str,
     ) {
@@ -3488,7 +3487,7 @@ impl AutomataGui {
         &mut self,
         ui: &mut egui::Ui,
         snapshot: &Value,
-        theme: &automata_ui::Theme,
+        theme: &replen_ui::Theme,
     ) {
         let display_error = self.error.clone().or_else(|| {
             snapshot
@@ -3519,7 +3518,7 @@ impl AutomataGui {
         &mut self,
         ui: &mut egui::Ui,
         snapshot: &Value,
-        theme: &automata_ui::Theme,
+        theme: &replen_ui::Theme,
         access: AccessMode,
     ) {
         self.render_transcript_toolbar(ui, snapshot);
@@ -3605,7 +3604,7 @@ impl AutomataGui {
         &mut self,
         ui: &mut egui::Ui,
         snapshot: &Value,
-        theme: &automata_ui::Theme,
+        theme: &replen_ui::Theme,
     ) {
         let terminals = gui_ordered_terminals(snapshot);
         let running = terminals
@@ -3658,7 +3657,7 @@ impl AutomataGui {
         &mut self,
         ui: &mut egui::Ui,
         snapshot: &Value,
-        theme: &automata_ui::Theme,
+        theme: &replen_ui::Theme,
         access: AccessMode,
         query: &str,
     ) {
@@ -4005,7 +4004,7 @@ impl AutomataGui {
         let Some(snapshot) = self.snapshot.clone() else {
             egui::CentralPanel::default().show(ui, |ui| {
                 ui.centered_and_justified(|ui| {
-                    ui.label("Connecting to Automata backend…");
+                    ui.label("Connecting to Replen backend…");
                 });
             });
             return;
@@ -4061,7 +4060,7 @@ struct DocumentNode<'a> {
     items: &'a [ResolvedItem],
 }
 
-/// Intrinsic row data rendered by `AutomataGui::render_document_row`.
+/// Intrinsic row data rendered by `ReplenGui::render_document_row`.
 struct DocumentRow<'a> {
     kind: Intrinsic,
     title: Option<&'a str>,
@@ -4070,7 +4069,7 @@ struct DocumentRow<'a> {
     items: &'a [ResolvedItem],
 }
 
-impl AutomataGui {
+impl ReplenGui {
     fn render_document_region(&mut self, ui: &mut egui::Ui, snapshot: &Value) {
         match resolve_snapshot_ui_document(snapshot) {
             Ok(resolved) => {
@@ -4464,7 +4463,7 @@ impl AutomataGui {
     }
 }
 
-impl AutomataGui {
+impl ReplenGui {
     fn render_goal_panel_gui(&mut self, ui: &mut egui::Ui, snapshot: &Value) {
         let goal = snapshot.get("goal").cloned().unwrap_or(Value::Null);
         if goal.is_object() {
@@ -4848,7 +4847,7 @@ fn show_block_detail(kind: &str, value: &Value, fallback: &str) -> String {
             "{} lines",
             value.as_str().unwrap_or(fallback).lines().count()
         ),
-        "image" => match automata_ui::show_media::parse_image(value) {
+        "image" => match replen_ui::show_media::parse_image(value) {
             Ok(image) => {
                 let mut detail = image.mime.clone();
                 if let (Some(width), Some(height)) = (image.width, image.height) {
@@ -4858,7 +4857,7 @@ fn show_block_detail(kind: &str, value: &Value, fallback: &str) -> String {
             }
             Err(_) => String::from("invalid"),
         },
-        "video" => match automata_ui::show_media::parse_video(value) {
+        "video" => match replen_ui::show_media::parse_video(value) {
             Ok(video) => {
                 let mut detail = video.mime.clone();
                 if let Some(duration) = video.duration_ms {
@@ -4896,12 +4895,12 @@ fn slash_entries_for(
     snapshot: &Value,
     draft: &str,
     visibility: SlashMenuVisibility,
-) -> Vec<automata_ui::slash::SlashEntry> {
+) -> Vec<replen_ui::slash::SlashEntry> {
     if matches!(visibility, SlashMenuVisibility::Dismissed) {
         return Vec::new();
     }
-    automata_ui::slash::menu_query(draft).map_or_default(|query| {
-        automata_ui::slash::menu_entries(snapshot, automata_ui::slash::SlashSurface::Gui, query)
+    replen_ui::slash::menu_query(draft).map_or_default(|query| {
+        replen_ui::slash::menu_entries(snapshot, replen_ui::slash::SlashSurface::Gui, query)
     })
 }
 
@@ -4988,12 +4987,12 @@ fn plugin_palette_commands(snapshot: &Value) -> Vec<(String, String, String)> {
         })
 }
 
-impl AutomataGui {
+impl ReplenGui {
     fn render_workspace_tabs(
         &mut self,
         ui: &mut egui::Ui,
         snapshot: &Value,
-        theme: &automata_ui::Theme,
+        theme: &replen_ui::Theme,
     ) {
         const VIEWS: [(&str, &str); 7] = [
             ("conversation", "Conversation"),
@@ -5077,7 +5076,7 @@ impl AutomataGui {
 
     fn render_workspace_heading(
         ui: &mut egui::Ui,
-        theme: &automata_ui::Theme,
+        theme: &replen_ui::Theme,
         title: &str,
         subtitle: &str,
     ) {
@@ -5095,7 +5094,7 @@ impl AutomataGui {
         &mut self,
         ui: &mut egui::Ui,
         snapshot: &Value,
-        theme: &automata_ui::Theme,
+        theme: &replen_ui::Theme,
         access: AccessMode,
     ) {
         ui.horizontal(|ui| {
@@ -5209,7 +5208,7 @@ impl AutomataGui {
         terminal: &Value,
         selected_id: &str,
         snapshot: &Value,
-        theme: &automata_ui::Theme,
+        theme: &replen_ui::Theme,
         access: AccessMode,
     ) {
         let state = terminal
@@ -5365,7 +5364,7 @@ impl AutomataGui {
         &mut self,
         ui: &mut egui::Ui,
         snapshot: &Value,
-        theme: &automata_ui::Theme,
+        theme: &replen_ui::Theme,
         access: AccessMode,
         terminal_filter: Option<&str>,
     ) {
@@ -5435,7 +5434,7 @@ impl AutomataGui {
         let _ = theme;
     }
 
-    fn render_context_workspace(ui: &mut egui::Ui, snapshot: &Value, theme: &automata_ui::Theme) {
+    fn render_context_workspace(ui: &mut egui::Ui, snapshot: &Value, theme: &replen_ui::Theme) {
         Self::render_workspace_heading(
             ui,
             theme,
@@ -5462,7 +5461,7 @@ impl AutomataGui {
         });
     }
 
-    fn render_context_sections(ui: &mut egui::Ui, context: &Value, theme: &automata_ui::Theme) {
+    fn render_context_sections(ui: &mut egui::Ui, context: &Value, theme: &replen_ui::Theme) {
         if let Some(sections) = context.get("sections").and_then(Value::as_array)
             && !sections.is_empty()
         {
@@ -5489,7 +5488,7 @@ impl AutomataGui {
         }
     }
 
-    fn render_context_annotations(ui: &mut egui::Ui, snapshot: &Value, theme: &automata_ui::Theme) {
+    fn render_context_annotations(ui: &mut egui::Ui, snapshot: &Value, theme: &replen_ui::Theme) {
         egui::Frame::group(ui.style())
             .fill(tokens::colour(theme, "surface"))
             .inner_margin(10.0)
@@ -5529,7 +5528,7 @@ impl AutomataGui {
             });
     }
 
-    fn render_context_rounds(ui: &mut egui::Ui, context: &Value, theme: &automata_ui::Theme) {
+    fn render_context_rounds(ui: &mut egui::Ui, context: &Value, theme: &replen_ui::Theme) {
         ui.add_space(10.0);
         ui.label(
             RichText::new("CAPTURED ROUNDS")
@@ -5558,7 +5557,7 @@ impl AutomataGui {
         ui: &mut egui::Ui,
         round: &Value,
         index: usize,
-        theme: &automata_ui::Theme,
+        theme: &replen_ui::Theme,
     ) {
         let turn = round.get("turn").and_then(Value::as_u64).unwrap_or(0);
         let number = round.get("round").and_then(Value::as_u64).unwrap_or(0);
@@ -5584,7 +5583,7 @@ impl AutomataGui {
         });
     }
 
-    fn render_context_message(ui: &mut egui::Ui, message: &Value, theme: &automata_ui::Theme) {
+    fn render_context_message(ui: &mut egui::Ui, message: &Value, theme: &replen_ui::Theme) {
         let role = text(message, "role");
         let tokens = message
             .get("tokens_est")
@@ -5626,7 +5625,7 @@ impl AutomataGui {
     fn render_instructions_workspace(
         ui: &mut egui::Ui,
         snapshot: &Value,
-        theme: &automata_ui::Theme,
+        theme: &replen_ui::Theme,
     ) {
         Self::render_workspace_heading(
             ui,
@@ -5698,7 +5697,7 @@ impl AutomataGui {
         });
     }
 
-    fn render_symbols_workspace(ui: &mut egui::Ui, snapshot: &Value, theme: &automata_ui::Theme) {
+    fn render_symbols_workspace(ui: &mut egui::Ui, snapshot: &Value, theme: &replen_ui::Theme) {
         Self::render_workspace_heading(
             ui,
             theme,
@@ -5756,7 +5755,7 @@ impl AutomataGui {
         &mut self,
         ui: &mut egui::Ui,
         snapshot: &Value,
-        theme: &automata_ui::Theme,
+        theme: &replen_ui::Theme,
     ) {
         let session = snapshot.get("session").unwrap_or(&Value::Null);
         let model = {
@@ -5852,7 +5851,7 @@ impl AutomataGui {
     fn render_pulse_welcome(
         ui: &mut egui::Ui,
         snapshot: &Value,
-        theme: &automata_ui::Theme,
+        theme: &replen_ui::Theme,
     ) -> Option<String> {
         let session = snapshot.get("session").unwrap_or(&Value::Null);
         let model = text(session, "model");
@@ -5907,7 +5906,7 @@ impl AutomataGui {
         workspace: &str,
         branch: &str,
         ctx_label: &str,
-        theme: &automata_ui::Theme,
+        theme: &replen_ui::Theme,
     ) {
         ui.label(
             RichText::new("\u{03bb}")
@@ -5915,7 +5914,7 @@ impl AutomataGui {
                 .strong()
                 .color(tokens::colour(theme, "accent")),
         );
-        ui.label(RichText::new("automata").size(21.0).strong());
+        ui.label(RichText::new("replen").size(21.0).strong());
         ui.label(
             RichText::new("Minimal agent surface. One inset panel, live state, nothing hidden.")
                 .small()
@@ -6003,7 +6002,7 @@ impl AutomataGui {
         &mut self,
         ui: &mut egui::Ui,
         snapshot: &Value,
-        theme: &automata_ui::Theme,
+        theme: &replen_ui::Theme,
     ) {
         Self::render_workspace_heading(
             ui,
@@ -6080,7 +6079,7 @@ impl AutomataGui {
         running: usize,
         errors: usize,
         total_tokens: u64,
-        theme: &automata_ui::Theme,
+        theme: &replen_ui::Theme,
     ) {
         let weak = tokens::colour(theme, "muted");
         ui.label(
@@ -6146,7 +6145,7 @@ impl AutomataGui {
         chosen
     }
 
-    fn render_subagent_inspector(ui: &mut egui::Ui, item: &Value, theme: &automata_ui::Theme) {
+    fn render_subagent_inspector(ui: &mut egui::Ui, item: &Value, theme: &replen_ui::Theme) {
         let weak = tokens::colour(theme, "muted");
         let status = text(item, "status");
         let status_colour = match status {
@@ -6233,7 +6232,7 @@ impl AutomataGui {
         ui: &mut egui::Ui,
         items: &[Value],
         visible: &[usize],
-        theme: &automata_ui::Theme,
+        theme: &replen_ui::Theme,
     ) {
         let weak = tokens::colour(theme, "muted");
         egui::CollapsingHeader::new("Activity")
@@ -6280,10 +6279,10 @@ impl AutomataGui {
         });
     }
 
-    fn render_show_markdown_gui(ui: &mut egui::Ui, source: &str, theme: &automata_ui::Theme) {
+    fn render_show_markdown_gui(ui: &mut egui::Ui, source: &str, theme: &replen_ui::Theme) {
         let accent = tokens::colour(theme, "accent");
         for line in source.lines() {
-            let rendered = automata_ui::math::render_math_in_text(line);
+            let rendered = replen_ui::math::render_math_in_text(line);
             let trimmed = rendered.trim();
             if trimmed.is_empty() {
                 ui.add_space(4.0);
@@ -6308,7 +6307,7 @@ impl AutomataGui {
     fn render_show_code_gui(
         ui: &mut egui::Ui,
         source: &str,
-        theme: &automata_ui::Theme,
+        theme: &replen_ui::Theme,
         presentation: CodePresentation,
     ) {
         let bg = tokens::colour(theme, "bg");
@@ -6337,7 +6336,7 @@ impl AutomataGui {
             });
     }
 
-    fn render_show_diff_gui(ui: &mut egui::Ui, value: &Value, theme: &automata_ui::Theme) {
+    fn render_show_diff_gui(ui: &mut egui::Ui, value: &Value, theme: &replen_ui::Theme) {
         let bg = tokens::colour(theme, "bg");
         let add = tokens::colour(theme, "diff-add");
         let remove = tokens::colour(theme, "diff-remove");
@@ -6386,7 +6385,7 @@ impl AutomataGui {
         ui: &mut egui::Ui,
         block_id: &str,
         value: &Value,
-        theme: &automata_ui::Theme,
+        theme: &replen_ui::Theme,
     ) {
         let headers: Vec<String> = value
             .get("headers")
@@ -6448,7 +6447,7 @@ impl AutomataGui {
         ui: &mut egui::Ui,
         block_id: &str,
         value: &Value,
-        theme: &automata_ui::Theme,
+        theme: &replen_ui::Theme,
     ) {
         let nodes = value
             .get("nodes")
@@ -6540,7 +6539,7 @@ impl AutomataGui {
             });
     }
 
-    fn render_show_json_gui(ui: &mut egui::Ui, value: &Value, theme: &automata_ui::Theme) {
+    fn render_show_json_gui(ui: &mut egui::Ui, value: &Value, theme: &replen_ui::Theme) {
         let accent = tokens::colour(theme, "accent");
         let text_colour = tokens::colour(theme, "text");
         let pretty = serde_json::to_string_pretty(value).unwrap_or_default();
@@ -6578,10 +6577,10 @@ impl AutomataGui {
 
     fn show_media_bytes(
         &self,
-        source: &automata_ui::show_media::MediaSource,
+        source: &replen_ui::show_media::MediaSource,
     ) -> Result<Vec<u8>, String> {
         match source {
-            automata_ui::show_media::MediaSource::Attachment(id) => {
+            replen_ui::show_media::MediaSource::Attachment(id) => {
                 let value = self
                     .client
                     .action(&serde_json::json!({"type": "attachment_get", "id": id}))
@@ -6600,7 +6599,7 @@ impl AutomataGui {
                 }
                 Ok(bytes)
             }
-            automata_ui::show_media::MediaSource::Path(path) => {
+            replen_ui::show_media::MediaSource::Path(path) => {
                 let root = std::env::current_dir()
                     .and_then(std::fs::canonicalize)
                     .map_err(|error| format!("workspace unavailable: {error}"))?;
@@ -6653,7 +6652,7 @@ impl AutomataGui {
         ui: &mut egui::Ui,
         fallback: &str,
         error: &str,
-        theme: &automata_ui::Theme,
+        theme: &replen_ui::Theme,
     ) {
         ui.monospace(fallback);
         ui.label(
@@ -6663,7 +6662,7 @@ impl AutomataGui {
         );
     }
 
-    fn render_show_block(&self, ui: &mut egui::Ui, block: &Value, theme: &automata_ui::Theme) {
+    fn render_show_block(&self, ui: &mut egui::Ui, block: &Value, theme: &replen_ui::Theme) {
         let kind = show_block_kind(block);
         let targets: Vec<&str> = block
             .get("targets")
@@ -6741,7 +6740,7 @@ impl AutomataGui {
         value: &Value,
         fallback: &str,
         block_id: &str,
-        theme: &automata_ui::Theme,
+        theme: &replen_ui::Theme,
     ) {
         match kind {
             "markdown" => {
@@ -6756,7 +6755,7 @@ impl AutomataGui {
                 );
             }
             "latex" => {
-                let rendered = automata_ui::math::render_latex(value.as_str().unwrap_or(fallback));
+                let rendered = replen_ui::math::render_latex(value.as_str().unwrap_or(fallback));
                 Self::render_show_code_gui(ui, &rendered, theme, CodePresentation::Centered);
             }
             "image" => self.render_show_image(ui, value, fallback, block_id, theme),
@@ -6778,10 +6777,10 @@ impl AutomataGui {
         value: &Value,
         fallback: &str,
         block_id: &str,
-        theme: &automata_ui::Theme,
+        theme: &replen_ui::Theme,
     ) {
         let muted = tokens::colour(theme, "muted");
-        match automata_ui::show_media::parse_image(value) {
+        match replen_ui::show_media::parse_image(value) {
             Ok(image) => match self.show_media_bytes(&image.source) {
                 Ok(bytes) => {
                     if Self::render_show_image_bytes_gui(ui, block_id, "image", &bytes).is_err() {
@@ -6820,10 +6819,10 @@ impl AutomataGui {
         value: &Value,
         fallback: &str,
         block_id: &str,
-        theme: &automata_ui::Theme,
+        theme: &replen_ui::Theme,
     ) {
         let muted = tokens::colour(theme, "muted");
-        match automata_ui::show_media::parse_video(value) {
+        match replen_ui::show_media::parse_video(value) {
             Ok(video) => {
                 self.render_show_poster(ui, &video, block_id, theme);
                 if !video.poster_alt.is_empty() {
@@ -6852,9 +6851,9 @@ impl AutomataGui {
     fn render_show_poster(
         &self,
         ui: &mut egui::Ui,
-        video: &automata_ui::show_media::VideoShow,
+        video: &replen_ui::show_media::VideoShow,
         block_id: &str,
-        theme: &automata_ui::Theme,
+        theme: &replen_ui::Theme,
     ) {
         let Some(poster) = &video.poster else {
             return;
@@ -6880,12 +6879,7 @@ impl AutomataGui {
         }
     }
 
-    fn render_show_log(
-        ui: &mut egui::Ui,
-        value: &Value,
-        fallback: &str,
-        theme: &automata_ui::Theme,
-    ) {
+    fn render_show_log(ui: &mut egui::Ui, value: &Value, fallback: &str, theme: &replen_ui::Theme) {
         let lines: Vec<String> = value.get("lines").and_then(Value::as_array).map_or_else(
             || fallback.lines().map(str::to_owned).collect(),
             |items| {
@@ -6920,7 +6914,7 @@ impl AutomataGui {
         block: &Value,
         index: usize,
         access: AccessMode,
-        theme: &automata_ui::Theme,
+        theme: &replen_ui::Theme,
     ) {
         if block_is_hidden(block) {
             return;
@@ -7025,7 +7019,7 @@ impl AutomataGui {
 
     fn render_say_text(&mut self, ui: &mut egui::Ui, block: &Value) {
         for line in text(block, "text").lines() {
-            let rendered = automata_ui::math::render_math_in_text(line);
+            let rendered = replen_ui::math::render_math_in_text(line);
             let line = rendered.trim();
             if line.is_empty() {
                 continue;
@@ -7059,7 +7053,7 @@ impl AutomataGui {
     fn render_closing_block(ui: &mut egui::Ui, block: &Value) {
         egui::Frame::group(ui.style()).show(ui, |ui| {
             for line in text(block, "prose").lines() {
-                let rendered = automata_ui::math::render_math_in_text(line);
+                let rendered = replen_ui::math::render_math_in_text(line);
                 let line = rendered.trim();
                 if !line.is_empty() {
                     ui.label(line.replace("**", "").replace('`', ""));
@@ -7067,7 +7061,7 @@ impl AutomataGui {
             }
             ui.label(RichText::new("Closing").small().strong());
             for line in text(block, "summary").lines() {
-                let rendered = automata_ui::math::render_math_in_text(line);
+                let rendered = replen_ui::math::render_math_in_text(line);
                 let line = rendered.trim();
                 if !line.is_empty() {
                     ui.label(line.replace("**", "").replace('`', ""));
@@ -7100,7 +7094,7 @@ impl AutomataGui {
         ui: &mut egui::Ui,
         block: &Value,
         access: AccessMode,
-        theme: &automata_ui::Theme,
+        theme: &replen_ui::Theme,
     ) {
         let n = block.get("n").and_then(Value::as_u64).unwrap_or(0);
         let state = text(block, "state");
@@ -7361,20 +7355,20 @@ pub fn run(client: BackendClient) -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([720.0, 520.0])
-            .with_title("Automata"),
+            .with_title("Replen"),
         ..Default::default()
     };
     eframe::run_native(
-        "Automata",
+        "Replen",
         options,
-        Box::new(move |_cc| Ok(Box::new(AutomataGui::new(client)))),
+        Box::new(move |_cc| Ok(Box::new(ReplenGui::new(client)))),
     )
 }
 
 /// Advertise the shared UI document intrinsics supported by the GUI.
 #[must_use]
-pub fn ui_document_capabilities() -> automata_ui::document::CapabilityReport {
-    automata_ui::document::SurfaceFeatures::new(automata_ui::document::UiSurface::Gui)
+pub fn ui_document_capabilities() -> replen_ui::document::CapabilityReport {
+    replen_ui::document::SurfaceFeatures::new(replen_ui::document::UiSurface::Gui)
         .capability_report()
 }
 
@@ -7386,11 +7380,11 @@ pub fn ui_document_capabilities() -> automata_ui::document::CapabilityReport {
 pub fn resolve_ui_document(
     input: &str,
     snapshot: &serde_json::Value,
-) -> Result<automata_ui::document::ResolvedDocument, automata_ui::document::DocumentError> {
-    let document = automata_ui::document::UiDocument::parse_str(input)?;
+) -> Result<replen_ui::document::ResolvedDocument, replen_ui::document::DocumentError> {
+    let document = replen_ui::document::UiDocument::parse_str(input)?;
     document.resolve(
         snapshot,
-        &automata_ui::document::SurfaceFeatures::new(automata_ui::document::UiSurface::Gui),
+        &replen_ui::document::SurfaceFeatures::new(replen_ui::document::UiSurface::Gui),
     )
 }
 
@@ -7398,7 +7392,7 @@ pub fn resolve_ui_document(
 mod tests {
     use super::CellDefault;
     use super::{
-        AutomataGui, document_role_colour, gui_attachment_preview, gui_base64_decode,
+        ReplenGui, document_role_colour, gui_attachment_preview, gui_base64_decode,
         gui_base64_encode, gui_block_matches, gui_cell_default_open, gui_cell_key,
         gui_cell_summary, gui_draft_attachment_ids, gui_remove_attachment_mention,
         gui_resolved_theme, gui_snapshot_cell_states, gui_style_choices, gui_style_name,
@@ -7600,7 +7594,7 @@ line two
             "terminals": [{
                 "id": "main", "purpose": "primary python", "state": "running",
                 "read_only": true, "unread": 1,
-                "tools_executed": ["automata.terminal.run", "automata.fs.edit"],
+                "tools_executed": ["replen.terminal.run", "replen.fs.edit"],
                 "events": [
                     {"kind": "run_started", "payload": {"run_id": "main-run-1", "text": "print('x')"}},
                     {"kind": "output_delta", "payload": {"text": "\u{1b}[31mx\u{1b}[0m"}},
@@ -7616,7 +7610,7 @@ line two
             "{lines}"
         );
         assert!(
-            lines.contains("REPL-Tools: automata.terminal.run, automata.fs.edit"),
+            lines.contains("REPL-Tools: replen.terminal.run, replen.fs.edit"),
             "{lines}"
         );
         assert!(lines.contains("diff note.py"), "{lines}");
@@ -7648,7 +7642,7 @@ line two
                 {
                     "id": "main", "purpose": "primary python", "state": "idle",
                     "read_only": false, "unread": 2,
-                    "tools_executed": ["automata.terminal.run", "automata.fs.edit"],
+                    "tools_executed": ["replen.terminal.run", "replen.fs.edit"],
                     "events": [
                         {"seq": 1, "cursor": "c0:1", "run_id": "main-run-1", "kind": "run_started", "payload": {"run_id": "main-run-1", "text": "print('a')", "state": "ok", "cell_index": 0, "generation": "gen-a"}},
                         {"seq": 2, "cursor": "c0:2", "run_id": "main-run-1", "kind": "output_delta", "payload": {"text": "a\n", "generation": "gen-a"}},
@@ -7671,7 +7665,7 @@ line two
         for needle in [
             "TERMINALS",
             "[main] primary python · idle · 2 unread",
-            "REPL-Tools: automata.terminal.run, automata.fs.edit",
+            "REPL-Tools: replen.terminal.run, replen.fs.edit",
             "REPLAY & JOURNAL",
             "main-run-1 · main · ok · generation gen-a, gen-b (changed generation components)",
             "live re-execution can diverge",
@@ -7737,18 +7731,18 @@ line two
         let decoded = image::load_from_memory(&png)?;
         assert_eq!(decoded.width(), 1);
         assert_eq!(decoded.height(), 1);
-        let image_show = automata_ui::show_media::parse_image(&serde_json::json!({
+        let image_show = replen_ui::show_media::parse_image(&serde_json::json!({
             "attachment": "att-1", "alt": "Tiny", "width": 1, "height": 1,
             "mime": "image/png"
         }))?;
         assert_eq!(image_show.alt, "Tiny");
-        let video_show = automata_ui::show_media::parse_video(&serde_json::json!({
+        let video_show = replen_ui::show_media::parse_video(&serde_json::json!({
             "path": "media/demo.mp4", "duration_ms": 1200,
             "poster": {"path": "media/poster.png"}
         }))?;
         assert_eq!(video_show.mime, "video/mp4");
         assert!(
-            automata_ui::show_media::parse_image(&serde_json::json!({
+            replen_ui::show_media::parse_image(&serde_json::json!({
                 "path": "../escape.png"
             }))
             .is_err()
@@ -7800,7 +7794,7 @@ line two
                 {"type": "cell", "id": "cell-2", "n": 2, "state": "error", "code": "boom()", "traceback": "bad"}
             ]
         });
-        let mut app = AutomataGui::from_snapshot(snapshot.clone())?;
+        let mut app = ReplenGui::from_snapshot(snapshot.clone())?;
         app.toggle_cell("id:cell-1", CellDefault::Collapsed);
         assert!(app.cell_is_expanded("id:cell-1", CellDefault::Collapsed));
         app.toggle_cell("id:cell-2", CellDefault::Expanded);

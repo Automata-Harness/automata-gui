@@ -1,10 +1,10 @@
-# automata-gui
+# replen-gui
 
-Pure-Rust egui desktop client for Automata that consumes the same snapshot/action backend as the TUI and Web clients.
+Pure-Rust egui desktop client for Replen that consumes the same snapshot/action backend as the TUI and Web clients.
 
 ## Status
 
-Pre-1.0 and experimental. The source is public, but the `automata-gui` crate is not published to crates.io. `dev` is the default integration branch and `main` is release-only. Feature and fix PRs target `dev` and are squash-merged; release PRs target `main` from `dev` with a merge commit. GitHub Actions workflows are currently disabled; run the local gates.
+Pre-1.0 and experimental. The source is public, but the `replen-gui` crate is not published to crates.io. `dev` is the default integration branch and `main` is release-only. Feature and fix PRs target `dev` and are squash-merged; release PRs target `main` from `dev` with a merge commit. GitHub Actions workflows are currently disabled; run the local gates.
 
 ## Install and build
 
@@ -12,33 +12,33 @@ Prerequisites are Rust 1.100 and the pinned sibling repositories. From a fresh c
 
 ```sh
 bash scripts/bootstrap-dev.sh
-cargo build --locked -p automata-gui
+cargo build --locked -p replen-gui
 ```
 
-`bootstrap-dev.sh` clones the pinned `automata-base` and `automata-daemon` siblings listed in `deps.toml` and installs the commit hook. The binary discovers a running daemon or starts `automatad`; put `automatad` on `PATH` or set `AUTOMATA_DAEMON` to the binary.
+`bootstrap-dev.sh` clones the pinned `replen-base` and `replen-daemon` siblings listed in `deps.toml` and installs the commit hook. The binary discovers a running daemon or starts `replend`; put `replend` on `PATH` or set `REPLEN_DAEMON` to the binary.
 
 ## Package layout
 
-| Path                                | Contents                                                                           |
-| ----------------------------------- | ---------------------------------------------------------------------------------- |
-| `crates/automata-gui`               | `automata-gui` binary, egui library, AccessKit integration and UI document adapter |
-| `crates/automata-gui/src/tokens.rs` | Shared `automata-ui` theme token mapping                                           |
-| `crates/automata-gui/tests`         | Accessibility, custom pane, terminal and UI document tests                         |
-| `tests/gui`                         | Interactive Xvfb and Wayland scripts with recorded screenshots                     |
+| Path                              | Contents                                                                         |
+| --------------------------------- | -------------------------------------------------------------------------------- |
+| `crates/replen-gui`               | `replen-gui` binary, egui library, AccessKit integration and UI document adapter |
+| `crates/replen-gui/src/tokens.rs` | Shared `replen-ui` theme token mapping                                           |
+| `crates/replen-gui/tests`         | Accessibility, custom pane, terminal and UI document tests                       |
+| `tests/gui`                       | Interactive Xvfb and Wayland scripts with recorded screenshots                   |
 
 ## Quickstart
 
 ```sh
-cargo run --locked -p automata-gui -- --workspace ~/project
+cargo run --locked -p replen-gui -- --workspace ~/project
 ```
 
-The client connects to a loopback backend, or starts `automatad` when none is listening. Run the client with `--help` for `--backend`, `--port`, `--state-dir` and `--no-start` options.
+The client connects to a loopback backend, or starts `replend` when none is listening. Run the client with `--help` for `--backend`, `--port`, `--state-dir` and `--no-start` options.
 
 ## Documentation
 
-- Client surfaces and parity matrix: [docs/clients.md](../automata/docs/clients.md)
-- Terminal and TUI contracts: [docs/tui.md](../automata/docs/tui.md)
-- Architecture and install: [docs/architecture.md](../automata/docs/architecture.md), [docs/install.md](../automata/docs/install.md)
+- Client surfaces and parity matrix: [docs/clients.md](../replen/docs/clients.md)
+- Terminal and TUI contracts: [docs/tui.md](../replen/docs/tui.md)
+- Architecture and install: [docs/architecture.md](../replen/docs/architecture.md), [docs/install.md](../replen/docs/install.md)
 - Change history and roadmap: [CHANGELOG.md](CHANGELOG.md), [ROADMAP.md](ROADMAP.md)
 
 ## Contributing

@@ -15,7 +15,7 @@ bash scripts/bootstrap-dev.sh
 cargo build --locked -p replen-gui
 ```
 
-`bootstrap-dev.sh` clones the pinned `replen-base` and `replen-daemon` siblings listed in `deps.toml` and installs the commit hook. The binary discovers a running daemon or starts `replend`; put `replend` on `PATH` or set `REPLEN_DAEMON` to the binary.
+`bootstrap-dev.sh` clones the pinned `replen-base` and `replen-daemon` siblings listed in `deps.toml` and installs the commit hook. The binary discovers a running daemon or starts `replend`; a checkout `cargo run` builds or updates the sibling daemon with the same profile automatically. An installed binary never auto-builds; set `REPLEN_NO_AUTOBUILD=1` to disable checkout auto-build, put `replend` on `PATH`, or set `REPLEN_DAEMON` to the binary.
 
 ## Package layout
 

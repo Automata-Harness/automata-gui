@@ -8,10 +8,11 @@ export TARGET
 cargo build -q -p replen-gui
 WEB="${REPLEN_WEB:-$TARGET/debug/replen-web}"
 if [ ! -x "$WEB" ]; then
-    for manifest in "$ROOT/../replen-daemon/Cargo.toml" "$ROOT/components/daemon/Cargo.toml" "$ROOT/../daemon/Cargo.toml"; do
+    for manifest in "$ROOT/../replen-web/Cargo.toml" "$ROOT/components/replen-web/Cargo.toml"; do
         if [ -f "$manifest" ]; then
-            CARGO_TARGET_DIR="$TARGET" cargo build -q --manifest-path "$manifest" -p replen-web
-            break
+            if CARGO_TARGET_DIR="$TARGET" cargo build -q --manifest-path "$manifest" -p replen-web; then
+                break
+            fi
         fi
     done
 fi

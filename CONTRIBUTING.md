@@ -14,12 +14,14 @@ Go 1.22, Node 22 for web tests):
     bash scripts/bootstrap-dev.sh
 
 The umbrella owns docs, examples, release pins and integration tests. Component
-source lives in pinned submodules: <code>components/base</code> (headless engine,
-protocol, permissions, plugin host), <code>components/daemon</code> (CLI,
-daemon, web backend), <code>components/tui</code>, <code>components/gui</code>,
-Go plugin SDK/plugins under <code>plugins/</code> and Python REPL-Tools under
-<code>repl-tools/</code>. See the umbrella docs/architecture.md and
-[README.md](README.md). Never duplicate component source in the umbrella.
+source lives in single-package sibling repositories: <code>replen-base</code>
+(headless engine, protocol, permissions, plugin host and UI model),
+<code>replen-daemon</code> (embeddable daemon and web backend), the
+<code>replen-*-lib</code> UI libraries, the per-binary repositories including
+<code>replen-gui</code>, Go plugin SDK/plugins under <code>plugins/</code> and
+Python REPL-Tools under <code>repl-tools/</code>. See the umbrella
+docs/architecture.md and [README.md](README.md). Never duplicate component
+source in the umbrella.
 
 ## Gates and checks
 

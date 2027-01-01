@@ -1,49 +1,44 @@
-[workspace]
-resolver = "3"
-members = ["crates/*"]
-
-[workspace.package]
+[package]
+name = "replen-gui"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
+publish = false
+license = "MIT OR Apache-2.0"
+description = "Pure-Rust egui desktop client for Replen."
+documentation = "https://docs.rs/replen-gui"
+repository = "https://github.com/replen-harness/replen-gui"
+homepage = "https://github.com/replen-harness/replen"
+readme = "README.md"
+keywords = ["replen", "ai", "gui", "desktop"]
+categories = ["gui", "command-line-utilities"]
+exclude = ["target/**", ".github/**", "tests/gui/artifacts/**"]
 
-[workspace.lints.rust]
+[[bin]]
+name = "replen-gui"
+path = "src/main.rs"
+
+[dependencies]
+replen-base = { version = "0.1.0", path = "../replen-base", default-features = false, features = ["ui"] }
+replen-gui-lib = { version = "0.1.0", path = "../replen-gui-lib" }
+serde_json = "1.0.145"
+
+[lints.rust]
 unsafe_code = "forbid"
 warnings = "deny"
 unused_must_use = "deny"
 
-[workspace.lints.clippy]
+[lints.clippy]
 all = { level = "deny", priority = -1 }
 unwrap_used = "deny"
 expect_used = "deny"
 todo = "deny"
 dbg_macro = "deny"
-
-# R2.39's strict set. The retained workspace allow is `unnecessary_wraps`: the
-# house test signature returns `Result` even when the body cannot fail, and
-# changing those tests would be a convention change. Every other suppression is
-# a new item with a measured reason.
+# R2.39's strict set. The retained allow is unnecessary_wraps: the house test
+# signature returns Result even when the body cannot fail.
 unnecessary_wraps = { level = "allow", priority = 1 }
-# The pedantic and nursery groups are on; `priority = 1` keeps the allow above
-# the group that would otherwise re-enable it.
 pedantic = { level = "deny", priority = -1 }
 nursery = { level = "deny", priority = -1 }
 
-# The census declares each crate's intended dependencies before its first item
-# writes code, so `unused_dependencies` is noise until an item lands. The
-# advisory gate is `cargo machete` (H8.5), which reads the code, not the
-# manifest.
-[workspace.lints.cargo]
+[lints.cargo]
 unused_dependencies = "allow"
-
-[workspace.dependencies]
-# Only what the first waves need, pinned here so an item never adds a row but
-# for a real reason. A new external dependency is a plan amendment with
-# `exclusive: [Cargo.toml, Cargo.lock]`.
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.145"
-image = { version = "0.25", default-features = false, features = [
-  "png",
-  "jpeg",
-  "webp",
-] }

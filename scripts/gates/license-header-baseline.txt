@@ -1,6 +1,4 @@
-crates/replen-gui/src/lib.rs
-crates/replen-gui/src/main.rs
-crates/replen-gui/tests/accessibility.rs
+src/main.rs
 scripts/check-commit-msg
 scripts/check_commit_msg_test.py
 scripts/ci/check_commits.py

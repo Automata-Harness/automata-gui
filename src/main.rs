@@ -2,7 +2,7 @@ use std::process::ExitCode;
 
 use std::path::PathBuf;
 
-use replen_ui::server::{BackendOptions, ensure_backend, resolved_workspace};
+use replen_base::replen_ui::server::{BackendOptions, ensure_backend, resolved_workspace};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -78,7 +78,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match replen_gui::run(client) {
+    match replen_gui_lib::run(client) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("replen-gui: {error}");

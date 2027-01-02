@@ -2344,7 +2344,6 @@ dependencies = [
  "egui",
  "image",
  "replen-base",
- "serde",
  "serde_json",
 ]
 

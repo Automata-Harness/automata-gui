@@ -6,7 +6,7 @@ TARGET="${CARGO_TARGET_DIR:-$ROOT/target}"
 cargo build -q -p replen-gui
 BASE_PYTHON="${REPLEN_PYTHON_PATH:-}"
 if [ -z "$BASE_PYTHON" ]; then
-    for candidate in "$ROOT/python" "$ROOT/../replen-base/python" "$ROOT/../base/python" "$ROOT/components/base/python"; do
+    for candidate in "$ROOT/../replen-base/python" "$ROOT/components/replen-base/python" "$ROOT/../base/python" "$ROOT/components/base/python" "$ROOT/python"; do
         if [ -f "$candidate/replen_runtime/__init__.py" ]; then
             BASE_PYTHON="$candidate"
             break
@@ -19,10 +19,18 @@ fi
 }
 DAEMON="${REPLEN_DAEMON:-$TARGET/debug/replend}"
 SANDBOX="${REPLEN_SANDBOX_EXEC:-$TARGET/debug/replen-sandbox-exec}"
-if [ ! -x "$DAEMON" ] || [ ! -x "$SANDBOX" ]; then
-    for manifest in "$ROOT/../replen-daemon/Cargo.toml" "$ROOT/components/daemon/Cargo.toml" "$ROOT/../daemon/Cargo.toml"; do
+if [ ! -x "$DAEMON" ]; then
+    for manifest in "$ROOT/../replend/Cargo.toml" "$ROOT/components/replend/Cargo.toml"; do
         if [ -f "$manifest" ]; then
-            CARGO_TARGET_DIR="$TARGET" cargo build -q --manifest-path "$manifest" -p replen-daemon -p replen-sandbox-exec
+            CARGO_TARGET_DIR="$TARGET" cargo build -q --manifest-path "$manifest" -p replend
+            break
+        fi
+    done
+fi
+if [ ! -x "$SANDBOX" ]; then
+    for manifest in "$ROOT/../replen-sandbox-exec/Cargo.toml" "$ROOT/components/replen-sandbox-exec/Cargo.toml"; do
+        if [ -f "$manifest" ]; then
+            CARGO_TARGET_DIR="$TARGET" cargo build -q --manifest-path "$manifest" -p replen-sandbox-exec
             break
         fi
     done

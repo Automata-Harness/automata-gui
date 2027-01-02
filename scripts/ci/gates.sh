@@ -2,10 +2,10 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
-# The web crate embeds generated frontend files; build the sibling daemon web bundle first.
-DAEMON_WEB="$ROOT/../replen-daemon/scripts/build-web.sh"
-if [ -x "$DAEMON_WEB" ]; then
-    bash "$DAEMON_WEB"
+# The web backend embeds generated frontend files; build the sibling web bundle first.
+WEB_BUILD="$ROOT/../replen-ui-web/scripts/build-web.sh"
+if [ -x "$WEB_BUILD" ]; then
+    bash "$WEB_BUILD"
 fi
 sh scripts/gates/shell_lint.sh
 bash scripts/gates/format.sh
